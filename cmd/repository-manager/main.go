@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go-repository-manager/internal/auth"
@@ -20,6 +21,27 @@ import (
 
 	_ "github.com/lib/pq"
 	"golang.org/x/mod/modfile"
+)
+
+// ── Async prefetch job store ──────────────────────────────────────────────────
+
+type jobStatus struct {
+	ID       string            `json:"id"`
+	State    string            `json:"state"` // running | done | error
+	Total    int               `json:"total"`
+	Done     int               `json:"done"`
+	OK       int               `json:"ok"`
+	Errors   int               `json:"errors"`
+	Results  []PrefetchResult  `json:"results"`
+	Module   string            `json:"module"`
+	GoVer    string            `json:"go_version"`
+	Deep     bool              `json:"deep"`
+	mu       sync.Mutex
+}
+
+var (
+	jobs   = map[string]*jobStatus{}
+	jobsMu sync.Mutex
 )
 
 var (
@@ -82,6 +104,7 @@ func main() {
 	mux.HandleFunc("/api/cache", requireAuthAPI(cacheHandler))
 	mux.HandleFunc("/api/prefetch", requireAuthAPI(prefetchHandler))
 	mux.HandleFunc("/api/prefetch/gomod", requireAuthAPI(prefetchGomodHandler))
+	mux.HandleFunc("/api/prefetch/job/", resolveUser(prefetchJobHandler))
 
 	// user management (admin only)
 	mux.HandleFunc("/api/users", requireAuthAPI(requireRole("admin", usersHandler)))
@@ -1163,15 +1186,17 @@ func prefetchGomodHandler(w http.ResponseWriter, r *http.Request) {
 	if mf.Go != nil {
 		goVersion = mf.Go.Version
 	}
-	toolchain := ""
-	if mf.Toolchain != nil {
-		toolchain = mf.Toolchain.Name
+
+	u := currentUser(r)
+	uname := "unknown"
+	if u != nil {
+		uname = u.Username
 	}
 
-	// BFS: seed queue from go.mod, then expand transitively if deep=true
+	// build initial queue from go.mod
 	type modKey struct{ Path, Version string }
 	visited := map[modKey]bool{}
-	queue := []modKey{}
+	var queue []modKey
 	for _, req := range mf.Require {
 		k := modKey{req.Mod.Path, req.Mod.Version}
 		if !visited[k] {
@@ -1180,50 +1205,99 @@ func prefetchGomodHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var results []PrefetchResult
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
+	// create async job
+	jobID := fmt.Sprintf("%d", time.Now().UnixNano())
+	job := &jobStatus{
+		ID:     jobID,
+		State:  "running",
+		Total:  len(queue),
+		Module: mf.Module.Mod.Path,
+		GoVer:  goVersion,
+		Deep:   deep,
+	}
+	jobsMu.Lock()
+	jobs[jobID] = job
+	jobsMu.Unlock()
 
-		res := warmModuleWithFallback(cur.Path, cur.Version)
-		if res.Status == "ok" {
-			cat.Upsert(cur.Path, cur.Version)
-		}
-		results = append(results, res)
-
-		if !deep || res.Status != "ok" {
-			continue
-		}
-
-		// fetch the .mod file of this dependency and queue its requires
-		deps := fetchTransitiveDeps(cur.Path, cur.Version)
-		for _, d := range deps {
-			k := modKey{d.Path, d.Version}
-			if !visited[k] {
-				visited[k] = true
-				queue = append(queue, k)
+	go func() {
+		for i := 0; i < len(queue); i++ {
+			cur := queue[i]
+			res := warmModuleWithFallback(cur.Path, cur.Version)
+			if res.Status == "ok" {
+				cat.Upsert(cur.Path, cur.Version)
 			}
-		}
-	}
 
-	u := currentUser(r)
-	uname := "unknown"
-	if u != nil {
-		uname = u.Username
-	}
-	mode := "shallow"
-	if deep {
-		mode = "deep"
-	}
-	authStore.LogActivity(nil, uname, "prefetch_gomod", mf.Module.Mod.Path,
-		fmt.Sprintf("%d packages (%s)", len(results), mode), clientIP(r))
+			job.mu.Lock()
+			job.Results = append(job.Results, res)
+			job.Done++
+			if res.Status == "ok" {
+				job.OK++
+			} else {
+				job.Errors++
+			}
+
+			if deep && res.Status == "ok" {
+				deps := fetchTransitiveDeps(cur.Path, cur.Version)
+				for _, d := range deps {
+					k := modKey{d.Path, d.Version}
+					if !visited[k] {
+						visited[k] = true
+						queue = append(queue, k)
+						job.Total++
+					}
+				}
+			}
+			job.mu.Unlock()
+		}
+
+		job.mu.Lock()
+		job.State = "done"
+		job.mu.Unlock()
+
+		mode := "shallow"
+		if deep {
+			mode = "deep"
+		}
+		authStore.LogActivity(nil, uname, "prefetch_gomod", mf.Module.Mod.Path,
+			fmt.Sprintf("%d packages (%s)", job.Total, mode), clientIP(r))
+
+		// clean up old jobs after 30 min
+		time.AfterFunc(30*time.Minute, func() {
+			jobsMu.Lock()
+			delete(jobs, jobID)
+			jobsMu.Unlock()
+		})
+	}()
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
-		"go_version": goVersion, "toolchain": toolchain,
-		"module": mf.Module.Mod.Path, "total": len(results),
-		"deep": deep, "results": results,
+		"job_id":     jobID,
+		"module":     mf.Module.Mod.Path,
+		"go_version": goVersion,
+		"deep":       deep,
+		"total":      len(queue),
 	})
+}
+
+func prefetchJobHandler(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) < 4 {
+		w.WriteHeader(400)
+		return
+	}
+	jobID := parts[3]
+	jobsMu.Lock()
+	job, ok := jobs[jobID]
+	jobsMu.Unlock()
+	if !ok {
+		w.WriteHeader(404)
+		json.NewEncoder(w).Encode(map[string]string{"error": "job not found"})
+		return
+	}
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(job)
 }
 
 // fetchTransitiveDeps reads the .mod file for a module from Athens storage

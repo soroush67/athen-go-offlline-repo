@@ -230,27 +230,25 @@ function showSingleResult(status, module, version, err) {
   }
 }
 
-// ── go.mod batch ─────────────────────────────
+// ── go.mod batch (async + polling) ───────────
+let pollTimer = null;
+let lastRenderedIndex = 0;
+
 async function fetchGomod() {
   if (!selectedFile) return;
+  const deep = document.getElementById('deep-mode').checked;
   const btn = document.getElementById('upload-btn');
   btn.disabled = true;
-  btn.textContent = '...در حال پردازش';
+  btn.textContent = '...در حال ارسال';
 
   clearResults();
+  lastRenderedIndex = 0;
   document.getElementById('results-card').style.display = 'block';
 
-  const deep = document.getElementById('deep-mode').checked;
   const form = new FormData();
   form.append('gomod', selectedFile, 'go.mod');
-  if (deep) form.append('deep', 'true');
 
   try {
-    // show progress bar (indeterminate)
-    const bar = document.getElementById('progress-bar-wrap');
-    bar.style.display = 'block';
-    document.getElementById('progress-bar').style.width = '30%';
-
     const url = '/api/prefetch/gomod' + (deep ? '?deep=true' : '');
     const r = await fetch(url, {method:'POST', body: form});
     const d = await r.json();
@@ -258,37 +256,66 @@ async function fetchGomod() {
     if (d.error) {
       document.getElementById('results-body').innerHTML =
         `<tr><td colspan="4" class="text-secondary" style="padding:20px;text-align:center">⚠ ${d.error}</td></tr>`;
+      btn.disabled = false;
+      btn.textContent = '🚀 دریافت همه dependency ها';
       return;
     }
 
-    document.getElementById('progress-bar').style.width = '100%';
+    // meta banner
+    const existing = document.getElementById('prefetch-meta');
+    if (existing) existing.remove();
+    const meta = document.createElement('div');
+    meta.id = 'prefetch-meta';
+    meta.style.cssText = 'padding:10px 16px;background:#f8fafc;border-bottom:1px solid #f1f5f9;display:flex;gap:12px;flex-wrap:wrap;font-size:12.5px;align-items:center';
+    if (d.module)     meta.innerHTML += `<span>📦 <strong>${d.module}</strong></span>`;
+    if (d.go_version) meta.innerHTML += `<span class="badge badge-proxy">go ${d.go_version}</span>`;
+    if (d.deep)       meta.innerHTML += `<span class="badge badge-hosted">🌊 deep</span>`;
+    document.getElementById('results-card').querySelector('.card-header').after(meta);
 
-    // show module meta banner
-    if (d.module || d.go_version) {
-      const meta = document.createElement('div');
-      meta.style.cssText = 'padding:10px 16px;background:#f8fafc;border-bottom:1px solid #f1f5f9;display:flex;gap:12px;flex-wrap:wrap;font-size:12.5px';
-      if (d.module)     meta.innerHTML += `<span>📦 <strong>${d.module}</strong></span>`;
-      if (d.go_version) meta.innerHTML += `<span class="badge badge-proxy">go ${d.go_version}</span>`;
-      if (d.toolchain)  meta.innerHTML += `<span class="badge badge-hosted">toolchain ${d.toolchain}</span>`;
-      document.getElementById('results-card').querySelector('.card-header').after(meta);
-    }
+    // progress bar
+    const bar = document.getElementById('progress-bar-wrap');
+    bar.style.display = 'block';
+    document.getElementById('progress-bar').style.width = '5%';
 
-    let ok = 0, err = 0;
-    (d.results || []).forEach(res => {
-      addRow(res);
-      res.status === 'ok' ? ok++ : err++;
-    });
-
-    updateCounts(ok, err);
-    setTimeout(() => { bar.style.display='none'; }, 600);
+    // poll every 1.5s
+    clearInterval(pollTimer);
+    pollTimer = setInterval(() => pollJob(d.job_id, btn), 1500);
 
   } catch(e) {
     document.getElementById('results-body').innerHTML =
       `<tr><td colspan="4" style="padding:20px;text-align:center;color:var(--danger)">خطا: ${e.message}</td></tr>`;
-  } finally {
     btn.disabled = false;
     btn.textContent = '🚀 دریافت همه dependency ها';
   }
+}
+
+async function pollJob(jobID, btn) {
+  try {
+    const r = await fetch(`/api/prefetch/job/${jobID}`);
+    if (!r.ok) return;
+    const d = await r.json();
+
+    // append new rows
+    const all = d.results || [];
+    for (let i = lastRenderedIndex; i < all.length; i++) addRow(all[i]);
+    lastRenderedIndex = all.length;
+    updateCounts(d.ok || 0, d.errors || 0);
+
+    // progress
+    const pct = d.total > 0 ? Math.min(95, Math.round(d.done / d.total * 100)) : 10;
+    document.getElementById('progress-bar').style.width = pct + '%';
+    const title = document.querySelector('#results-card .card-title');
+    if (title) title.textContent = `📋 نتایج — ${d.done} / ${d.total}`;
+
+    if (d.state === 'done') {
+      clearInterval(pollTimer);
+      document.getElementById('progress-bar').style.width = '100%';
+      setTimeout(() => { document.getElementById('progress-bar-wrap').style.display = 'none'; }, 600);
+      if (title) title.textContent = `📋 نتایج — ${d.total} ماژول`;
+      btn.disabled = false;
+      btn.textContent = '🚀 دریافت همه dependency ها';
+    }
+  } catch(e) { /* ignore */ }
 }
 
 function addRow(res) {
