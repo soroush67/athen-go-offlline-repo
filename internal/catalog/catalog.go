@@ -71,6 +71,34 @@ func (c *Catalog) List(limit, offset int) ([]Module, error) {
 	return mods, rows.Err()
 }
 
+func (c *Catalog) Search(q string, limit, offset int) ([]Module, int, error) {
+	like := "%" + q + "%"
+	var total int
+	if err := c.db.QueryRow(
+		`SELECT COUNT(*) FROM modules WHERE path ILIKE $1`, like,
+	).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := c.db.Query(
+		`SELECT id, path, version, created_at FROM modules WHERE path ILIKE $1
+		 ORDER BY path ASC LIMIT $2 OFFSET $3`,
+		like, limit, offset,
+	)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var mods []Module
+	for rows.Next() {
+		var m Module
+		if err := rows.Scan(&m.ID, &m.Path, &m.Version, &m.CreatedAt); err != nil {
+			return nil, 0, err
+		}
+		mods = append(mods, m)
+	}
+	return mods, total, rows.Err()
+}
+
 func (c *Catalog) LastSync() (*SyncLog, error) {
 	var s SyncLog
 	err := c.db.QueryRow(

@@ -486,14 +486,36 @@ func repoItemHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func modulesAPIHandler(w http.ResponseWriter, r *http.Request) {
-	mods, err := cat.List(100, 0)
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	page := 1
+	if p, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && p > 0 {
+		page = p
+	}
+	const perPage = 50
+	offset := (page - 1) * perPage
+
+	var mods []catalog.Module
+	var total int
+	var err error
+	if q != "" {
+		mods, total, err = cat.Search(q, perPage, offset)
+	} else {
+		mods, err = cat.List(perPage, offset)
+		if err == nil {
+			total, _ = cat.Count()
+		}
+	}
 	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	total, _ := cat.Count()
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"total": total, "modules": mods})
+	json.NewEncoder(w).Encode(map[string]any{
+		"total":    total,
+		"page":     page,
+		"per_page": perPage,
+		"modules":  mods,
+	})
 }
 
 // ─── Prefetch ─────────────────────────────────────────────────────────────────

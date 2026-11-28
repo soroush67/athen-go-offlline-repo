@@ -6,14 +6,37 @@
 {{define "content"}}
 <div class="page-header">
   <div>
-    <div class="page-title">Cached Modules</div>
-    <div class="page-subtitle">{{.Total}} ماژول در cache ذخیره شده</div>
+    <div class="page-title">📦 Cached Modules</div>
+    <div class="page-subtitle" id="subtitle">در حال بارگذاری...</div>
   </div>
 </div>
 
+<!-- Search bar -->
+<div class="card" style="margin-bottom:16px">
+  <div class="card-body" style="padding:12px 16px">
+    <div style="display:flex;gap:10px;align-items:center">
+      <div style="position:relative;flex:1">
+        <span style="position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--text-muted);font-size:15px;pointer-events:none">🔍</span>
+        <input
+          id="search-input"
+          type="text"
+          class="form-input"
+          placeholder="جستجو در نام ماژول‌ها ...  مثال: github.com/gin, redis, grpc"
+          style="padding-left:38px;font-family:monospace"
+          oninput="onSearch()"
+          onkeydown="if(event.key==='Escape'){clearSearch()}"
+          autocomplete="off"
+        />
+      </div>
+      <button id="clear-btn" class="btn btn-ghost btn-sm" onclick="clearSearch()" style="display:none">✕ پاک</button>
+      <div id="search-status" style="font-size:12px;color:var(--text-muted);white-space:nowrap;min-width:60px;text-align:center"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Results -->
 <div class="card">
-  {{if .Modules}}
-  <div class="table-wrap">
+  <div id="table-wrap" class="table-wrap">
     <table>
       <thead>
         <tr>
@@ -23,42 +46,186 @@
           <th>Cached At</th>
         </tr>
       </thead>
-      <tbody>
-        {{range .Modules}}
-        <tr>
-          <td class="text-secondary text-sm">{{.ID}}</td>
-          <td class="mono">{{.Path}}</td>
-          <td><span class="badge badge-proxy">{{.Version}}</span></td>
-          <td class="text-secondary text-sm">{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
-        </tr>
-        {{end}}
+      <tbody id="modules-tbody">
+        <tr><td colspan="4" class="empty-row">در حال بارگذاری...</td></tr>
       </tbody>
     </table>
   </div>
-  <div style="padding:12px 16px;border-top:1px solid #f1f5f9">
-    <div class="pagination">
-      {{if .HasPrev}}
-      <a href="/ui/modules?page={{.PrevPage}}" class="btn btn-ghost btn-sm">← قبلی</a>
-      {{else}}
-      <span></span>
-      {{end}}
-      <span class="page-info">صفحه {{.Page}} از {{.Total}} ماژول</span>
-      {{if .HasNext}}
-      <a href="/ui/modules?page={{.NextPage}}" class="btn btn-ghost btn-sm">بعدی →</a>
-      {{else}}
-      <span></span>
-      {{end}}
-    </div>
+
+  <!-- Pagination -->
+  <div id="pagination" style="padding:12px 16px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+    <div id="page-info" style="font-size:12.5px;color:var(--text-secondary)"></div>
+    <div style="display:flex;gap:6px" id="page-buttons"></div>
   </div>
-  {{else}}
-  <div class="empty-state">
-    <div class="empty-icon">📭</div>
-    <div class="empty-title">هنوز ماژولی کش نشده</div>
-    <div class="empty-desc">
-      با تنظیم <code style="background:#f1f5f9;padding:2px 6px;border-radius:4px;font-family:monospace">GOPROXY=http://[host]:3000</code>
-      ماژول‌ها دریافت می‌شوند
-    </div>
-  </div>
-  {{end}}
 </div>
+
+<style>
+.empty-row {
+  text-align: center;
+  padding: 40px 16px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.hl { background: #fef08a; border-radius: 2px; padding: 0 1px; }
+#search-input { transition: border-color .15s; }
+#search-input:focus { border-color: var(--accent); }
+.spin { display: inline-block; animation: spin .6s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+</style>
+{{end}}
+
+{{define "scripts"}}
+<script>
+let timer = null;
+let currentPage = 1;
+let currentQ = '';
+let totalModules = 0;
+const PER_PAGE = 50;
+
+async function load(q, page) {
+  const status = document.getElementById('search-status');
+  status.innerHTML = '<span class="spin">⟳</span>';
+
+  const params = new URLSearchParams({ page });
+  if (q) params.set('q', q);
+
+  try {
+    const r = await fetch('/api/modules?' + params);
+    const d = await r.json();
+    render(d, q);
+  } catch(e) {
+    document.getElementById('modules-tbody').innerHTML =
+      `<tr><td colspan="4" class="empty-row" style="color:var(--danger)">خطا: ${e.message}</td></tr>`;
+  } finally {
+    status.textContent = '';
+  }
+}
+
+function render(d, q) {
+  totalModules = d.total;
+  currentPage  = d.page || 1;
+
+  // subtitle
+  const sub = document.getElementById('subtitle');
+  if (q) {
+    sub.textContent = `${d.total} نتیجه برای "${q}"`;
+  } else {
+    sub.textContent = `${d.total} ماژول در cache ذخیره شده`;
+  }
+
+  // table
+  const tbody = document.getElementById('modules-tbody');
+  const mods  = d.modules || [];
+
+  if (!mods.length) {
+    tbody.innerHTML = `<tr><td colspan="4" class="empty-row">
+      ${q ? `🔍 نتیجه‌ای برای "<strong>${esc(q)}</strong>" پیدا نشد` : '📭 هنوز ماژولی کش نشده'}
+    </td></tr>`;
+  } else {
+    const offset = (currentPage - 1) * PER_PAGE;
+    tbody.innerHTML = mods.map((m, i) => {
+      const path = q ? highlight(esc(m.Path), q) : esc(m.Path);
+      const date = m.CreatedAt ? m.CreatedAt.substring(0,16).replace('T',' ') : '—';
+      return `<tr>
+        <td class="text-secondary text-sm">${offset + i + 1}</td>
+        <td class="mono" style="font-size:12.5px">${path}</td>
+        <td><span class="badge badge-proxy">${esc(m.Version)}</span></td>
+        <td class="text-secondary text-sm">${date}</td>
+      </tr>`;
+    }).join('');
+  }
+
+  renderPagination(d.total, currentPage, PER_PAGE);
+}
+
+function highlight(text, q) {
+  const re = new RegExp('(' + q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&') + ')', 'gi');
+  return text.replace(re, '<mark class="hl">$1</mark>');
+}
+
+function esc(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function renderPagination(total, page, perPage) {
+  const pages     = Math.ceil(total / perPage);
+  const pageInfo  = document.getElementById('page-info');
+  const pageBtns  = document.getElementById('page-buttons');
+
+  if (pages <= 1) {
+    pageInfo.textContent = total ? `${total} مورد` : '';
+    pageBtns.innerHTML   = '';
+    return;
+  }
+
+  const from = (page - 1) * perPage + 1;
+  const to   = Math.min(page * perPage, total);
+  pageInfo.textContent = `نمایش ${from}–${to} از ${total}`;
+
+  // show at most 7 page buttons
+  let btns = '';
+  const range = pageRange(page, pages);
+  if (page > 1)
+    btns += `<button class="btn btn-ghost btn-sm" onclick="goPage(${page-1})">← قبلی</button>`;
+
+  range.forEach(p => {
+    if (p === '…') {
+      btns += `<span style="padding:0 4px;color:var(--text-muted)">…</span>`;
+    } else {
+      btns += `<button class="btn btn-ghost btn-sm ${p===page?'btn-active':''}" onclick="goPage(${p})">${p}</button>`;
+    }
+  });
+
+  if (page < pages)
+    btns += `<button class="btn btn-ghost btn-sm" onclick="goPage(${page+1})">بعدی →</button>`;
+
+  pageBtns.innerHTML = btns;
+}
+
+function pageRange(cur, total) {
+  if (total <= 7) return Array.from({length:total},(_,i)=>i+1);
+  const r = new Set([1, total, cur, cur-1, cur+1].filter(p=>p>=1&&p<=total));
+  const sorted = [...r].sort((a,b)=>a-b);
+  const result = [];
+  for (let i=0;i<sorted.length;i++) {
+    if (i>0 && sorted[i]-sorted[i-1]>1) result.push('…');
+    result.push(sorted[i]);
+  }
+  return result;
+}
+
+function goPage(p) {
+  currentPage = p;
+  load(currentQ, p);
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+
+function onSearch() {
+  const q = document.getElementById('search-input').value.trim();
+  document.getElementById('clear-btn').style.display = q ? '' : 'none';
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    currentQ    = q;
+    currentPage = 1;
+    load(q, 1);
+  }, 280);
+}
+
+function clearSearch() {
+  document.getElementById('search-input').value = '';
+  document.getElementById('clear-btn').style.display = 'none';
+  currentQ    = '';
+  currentPage = 1;
+  load('', 1);
+  document.getElementById('search-input').focus();
+}
+
+// btn-active style
+const style = document.createElement('style');
+style.textContent = `.btn-active{background:var(--accent)!important;color:#fff!important;border-color:var(--accent)!important}`;
+document.head.appendChild(style);
+
+// initial load
+load('', 1);
+</script>
 {{end}}
