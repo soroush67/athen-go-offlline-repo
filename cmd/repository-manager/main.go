@@ -18,6 +18,7 @@ import (
 	"go-repository-manager/internal/catalog"
 
 	_ "github.com/lib/pq"
+	"golang.org/x/mod/modfile"
 )
 
 var (
@@ -66,6 +67,8 @@ func main() {
 	mux.HandleFunc("/api/repos/", requireAuthAPI(repoItemHandler))
 	mux.HandleFunc("/api/modules", requireAuthAPI(modulesAPIHandler))
 	mux.HandleFunc("/api/cache", requireAuthAPI(cacheHandler))
+	mux.HandleFunc("/api/prefetch", requireAuthAPI(prefetchHandler))
+	mux.HandleFunc("/api/prefetch/gomod", requireAuthAPI(prefetchGomodHandler))
 
 	log.Printf("manager listening on %s", addr)
 	log.Fatal(http.ListenAndServe(addr, mux))
@@ -230,6 +233,8 @@ func uiRouter(w http.ResponseWriter, r *http.Request) {
 		reposPage(w, r)
 	case r.URL.Path == "/ui/modules":
 		modulesPage(w, r)
+	case r.URL.Path == "/ui/prefetch":
+		prefetchPage(w, r)
 	default:
 		http.NotFound(w, r)
 	}
@@ -487,6 +492,122 @@ func modulesAPIHandler(w http.ResponseWriter, r *http.Request) {
 	total, _ := cat.Count()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"total": total, "modules": mods})
+}
+
+// ─── Prefetch ─────────────────────────────────────────────────────────────────
+
+type PrefetchResult struct {
+	Module  string `json:"module"`
+	Version string `json:"version"`
+	Status  string `json:"status"` // "ok" | "error"
+	Error   string `json:"error,omitempty"`
+}
+
+func warmModule(module, version string) PrefetchResult {
+	r := PrefetchResult{Module: module, Version: version}
+	base := fmt.Sprintf("%s/%s/@v/%s", athensURL, module, version)
+	for _, ext := range []string{".info", ".mod", ".zip"} {
+		resp, err := http.Get(base + ext)
+		if err != nil {
+			r.Status = "error"
+			r.Error = err.Error()
+			return r
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode >= 400 && resp.StatusCode != 404 {
+			r.Status = "error"
+			r.Error = fmt.Sprintf("HTTP %d on %s", resp.StatusCode, ext)
+			return r
+		}
+	}
+	r.Status = "ok"
+	return r
+}
+
+func prefetchHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(405)
+		return
+	}
+	var req struct {
+		Module  string `json:"module"`
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Module == "" || req.Version == "" {
+		w.WriteHeader(400)
+		json.NewEncoder(w).Encode(map[string]string{"error": "module and version required"})
+		return
+	}
+	res := warmModule(req.Module, req.Version)
+	if res.Status == "ok" {
+		cat.Upsert(req.Module, req.Version)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(res)
+}
+
+func prefetchGomodHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(405)
+		return
+	}
+	r.ParseMultipartForm(8 << 20) // 8 MB max
+	file, _, err := r.FormFile("gomod")
+	if err != nil {
+		w.WriteHeader(400)
+		json.NewEncoder(w).Encode(map[string]string{"error": "gomod file required"})
+		return
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(io.LimitReader(file, 4<<20))
+	if err != nil {
+		w.WriteHeader(400)
+		json.NewEncoder(w).Encode(map[string]string{"error": "read error"})
+		return
+	}
+
+	mf, err := modfile.Parse("go.mod", data, nil)
+	if err != nil {
+		w.WriteHeader(400)
+		json.NewEncoder(w).Encode(map[string]string{"error": "invalid go.mod: " + err.Error()})
+		return
+	}
+
+	var results []PrefetchResult
+	for _, req := range mf.Require {
+		if req.Indirect {
+			// fetch indirect too — user can filter in UI
+		}
+		res := warmModule(req.Mod.Path, req.Mod.Version)
+		if res.Status == "ok" {
+			cat.Upsert(req.Mod.Path, req.Mod.Version)
+		}
+		results = append(results, res)
+	}
+
+	goVersion := ""
+	if mf.Go != nil {
+		goVersion = mf.Go.Version
+	}
+	toolchain := ""
+	if mf.Toolchain != nil {
+		toolchain = mf.Toolchain.Name
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{
+		"go_version": goVersion,
+		"toolchain":  toolchain,
+		"module":     mf.Module.Mod.Path,
+		"total":      len(results),
+		"results":    results,
+	})
+}
+
+func prefetchPage(w http.ResponseWriter, r *http.Request) {
+	renderTemplate(w, "prefetch.html", baseData{ActivePage: "prefetch"})
 }
 
 var tmplFuncs = template.FuncMap{"lower": strings.ToLower}
