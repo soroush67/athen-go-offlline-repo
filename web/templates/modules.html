@@ -9,6 +9,11 @@
     <div class="page-title">📦 Cached Modules</div>
     <div class="page-subtitle" id="subtitle">در حال بارگذاری...</div>
   </div>
+  {{if .User}}{{if eq .User.Role "admin"}}
+  <button class="btn btn-danger btn-sm" onclick="deleteAllConfirm()" id="delete-all-btn" style="display:none">
+    🗑 حذف همه
+  </button>
+  {{end}}{{end}}
 </div>
 
 <!-- Search bar -->
@@ -34,28 +39,51 @@
   </div>
 </div>
 
+<!-- Multi-select action bar (admin only) -->
+{{if .User}}{{if eq .User.Role "admin"}}
+<div id="select-bar" style="display:none;margin-bottom:12px">
+  <div class="card" style="border:1.5px solid var(--accent)">
+    <div class="card-body" style="padding:10px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <span id="select-count" style="font-size:13px;font-weight:600;color:var(--accent)"></span>
+      <button class="btn btn-danger btn-sm" onclick="deleteSelected()">🗑 حذف انتخاب‌شده‌ها</button>
+      <button class="btn btn-ghost btn-sm" onclick="clearSelection()">✕ لغو انتخاب</button>
+    </div>
+  </div>
+</div>
+{{end}}{{end}}
+
 <!-- Results -->
 <div class="card">
   <div id="table-wrap" class="table-wrap">
     <table>
       <thead>
         <tr>
-          <th>#</th>
+          {{if .User}}{{if eq .User.Role "admin"}}
+          <th style="width:36px">
+            <input type="checkbox" id="check-all" title="انتخاب همه"
+                   onchange="toggleSelectAll(this.checked)" style="cursor:pointer">
+          </th>
+          {{end}}{{end}}
+          <th style="width:44px">#</th>
           <th>Module Path</th>
-          <th>Version</th>
-          <th>Cached At</th>
-          {{if .User}}{{if eq .User.Role "admin"}}<th></th>{{end}}{{end}}
+          <th style="width:120px">Version</th>
+          <th style="width:130px">Cached At</th>
+          {{if .User}}{{if eq .User.Role "admin"}}<th style="width:48px"></th>{{end}}{{end}}
         </tr>
       </thead>
       <tbody id="modules-tbody">
-        <tr><td colspan="5" class="empty-row">در حال بارگذاری...</td></tr>
+        <tr><td colspan="6" class="empty-row">در حال بارگذاری...</td></tr>
       </tbody>
     </table>
   </div>
 
-  <!-- Pagination -->
-  <div id="pagination" style="padding:12px 16px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-    <div id="page-info" style="font-size:12.5px;color:var(--text-secondary)"></div>
+  <!-- Pagination / footer -->
+  <div id="pagination" style="padding:10px 16px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+    <div style="display:flex;align-items:center;gap:10px">
+      <div id="page-info" style="font-size:12.5px;color:var(--text-secondary)"></div>
+      <button id="show-all-btn" class="btn btn-ghost btn-sm" onclick="showAll()" style="font-size:12px">نمایش همه</button>
+      <button id="show-paged-btn" class="btn btn-ghost btn-sm" onclick="showPaged()" style="display:none;font-size:12px">← برگشت به صفحه‌بندی</button>
+    </div>
     <div style="display:flex;gap:6px" id="page-buttons"></div>
   </div>
 </div>
@@ -72,6 +100,8 @@
 #search-input:focus { border-color: var(--accent); }
 .spin { display: inline-block; animation: spin .6s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+.row-selected { background: #eff6ff !important; }
+.row-cb { cursor: pointer; }
 </style>
 {{end}}
 
@@ -82,14 +112,20 @@ let timer = null;
 let currentPage = 1;
 let currentQ = '';
 let totalModules = 0;
-const PER_PAGE = 50;
+let perPage = 50;
+let showingAll = false;
+// selected: Set of "path\0version"
+let selected = new Set();
+// all rendered modules for select-all
+let renderedMods = [];
 
-async function load(q, page) {
+async function load(q, page, pp) {
   const status = document.getElementById('search-status');
   status.innerHTML = '<span class="spin">⟳</span>';
 
   const params = new URLSearchParams({ page });
   if (q) params.set('q', q);
+  if (pp && pp !== 50) params.set('per_page', pp);
 
   try {
     const r = await fetch('/api/modules?' + params);
@@ -97,7 +133,7 @@ async function load(q, page) {
     render(d, q);
   } catch(e) {
     document.getElementById('modules-tbody').innerHTML =
-      `<tr><td colspan="4" class="empty-row" style="color:var(--danger)">خطا: ${e.message}</td></tr>`;
+      `<tr><td colspan="6" class="empty-row" style="color:var(--danger)">خطا: ${e.message}</td></tr>`;
   } finally {
     status.textContent = '';
   }
@@ -106,6 +142,7 @@ async function load(q, page) {
 function render(d, q) {
   totalModules = d.total;
   currentPage  = d.page || 1;
+  renderedMods = d.modules || [];
 
   // subtitle
   const sub = document.getElementById('subtitle');
@@ -115,23 +152,38 @@ function render(d, q) {
     sub.textContent = `${d.total} ماژول در cache ذخیره شده`;
   }
 
+  // show/hide delete-all button
+  const daBtn = document.getElementById('delete-all-btn');
+  if (daBtn) daBtn.style.display = d.total > 0 ? '' : 'none';
+
   // table
   const tbody = document.getElementById('modules-tbody');
-  const mods  = d.modules || [];
+  const mods  = renderedMods;
+  const colCount = isAdmin ? 6 : 4;
 
   if (!mods.length) {
-    tbody.innerHTML = `<tr><td colspan="4" class="empty-row">
+    clearSelection();
+    tbody.innerHTML = `<tr><td colspan="${colCount}" class="empty-row">
       ${q ? `🔍 نتیجه‌ای برای "<strong>${esc(q)}</strong>" پیدا نشد` : '📭 هنوز ماژولی کش نشده'}
     </td></tr>`;
   } else {
-    const offset = (currentPage - 1) * PER_PAGE;
+    const offset = (currentPage - 1) * perPage;
     tbody.innerHTML = mods.map((m, i) => {
       const path = q ? highlight(esc(m.Path), q) : esc(m.Path);
       const date = m.CreatedAt ? m.CreatedAt.substring(0,16).replace('T',' ') : '—';
-      const delBtn = isAdmin
-        ? `<td><button class="btn btn-ghost btn-sm del-btn" onclick="deleteMod('${esc(m.Path)}','${esc(m.Version)}')" title="حذف از سامانه" style="color:var(--danger)">🗑</button></td>`
+      const key  = m.Path + '\0' + m.Version;
+      const chk  = isAdmin
+        ? `<td><input type="checkbox" class="row-cb" data-key="${esc(key)}"
+              onchange="onRowCheck(this)" ${selected.has(key)?'checked':''}></td>`
         : '';
-      return `<tr>
+      const delBtn = isAdmin
+        ? `<td><button class="btn btn-ghost btn-sm del-btn"
+              onclick="deleteMod('${esc(m.Path)}','${esc(m.Version)}')"
+              title="حذف از سامانه" style="color:var(--danger)">🗑</button></td>`
+        : '';
+      const rowCls = selected.has(key) ? 'row-selected' : '';
+      return `<tr class="${rowCls}" id="row-${i}">
+        ${chk}
         <td class="text-secondary text-sm">${offset + i + 1}</td>
         <td class="mono" style="font-size:12.5px">${path}</td>
         <td><span class="badge badge-proxy">${esc(m.Version)}</span></td>
@@ -141,8 +193,139 @@ function render(d, q) {
     }).join('');
   }
 
-  renderPagination(d.total, currentPage, PER_PAGE);
+  updateSelectBar();
+  updateHeaderCheckbox();
+  renderPagination(d.total, currentPage, perPage);
 }
+
+// ── Selection ────────────────────────────────────────────────
+
+function onRowCheck(cb) {
+  const key = cb.dataset.key;
+  const row = cb.closest('tr');
+  if (cb.checked) {
+    selected.add(key);
+    row.classList.add('row-selected');
+  } else {
+    selected.delete(key);
+    row.classList.remove('row-selected');
+  }
+  updateSelectBar();
+  updateHeaderCheckbox();
+}
+
+function toggleSelectAll(checked) {
+  renderedMods.forEach(m => {
+    const key = m.Path + '\0' + m.Version;
+    if (checked) selected.add(key); else selected.delete(key);
+  });
+  document.querySelectorAll('.row-cb').forEach(cb => {
+    cb.checked = checked;
+    cb.closest('tr').classList.toggle('row-selected', checked);
+  });
+  updateSelectBar();
+}
+
+function updateHeaderCheckbox() {
+  const hdr = document.getElementById('check-all');
+  if (!hdr) return;
+  const onPage = renderedMods.filter(m => selected.has(m.Path+'\0'+m.Version)).length;
+  hdr.checked = onPage > 0 && onPage === renderedMods.length;
+  hdr.indeterminate = onPage > 0 && onPage < renderedMods.length;
+}
+
+function updateSelectBar() {
+  const bar   = document.getElementById('select-bar');
+  const cnt   = document.getElementById('select-count');
+  if (!bar) return;
+  if (selected.size > 0) {
+    bar.style.display = '';
+    cnt.textContent   = `${selected.size} مورد انتخاب شده`;
+  } else {
+    bar.style.display = 'none';
+  }
+}
+
+function clearSelection() {
+  selected.clear();
+  document.querySelectorAll('.row-cb').forEach(cb => {
+    cb.checked = false;
+    cb.closest('tr').classList.remove('row-selected');
+  });
+  const hdr = document.getElementById('check-all');
+  if (hdr) { hdr.checked = false; hdr.indeterminate = false; }
+  updateSelectBar();
+}
+
+// ── Delete ───────────────────────────────────────────────────
+
+async function deleteMod(path, version) {
+  if (!confirm(`حذف "${path}@${version}" از سامانه؟\nاین عمل برگشت‌پذیر نیست.`)) return;
+  const r = await fetch(`/api/modules/delete?path=${encodeURIComponent(path)}&version=${encodeURIComponent(version)}`, {method:'DELETE'});
+  const d = await r.json();
+  if (d.error) { alert('خطا: ' + d.error); return; }
+  selected.delete(path + '\0' + version);
+  updateSelectBar();
+  load(currentQ, currentPage, showingAll ? 5000 : perPage);
+}
+
+async function deleteSelected() {
+  if (selected.size === 0) return;
+  if (!confirm(`حذف ${selected.size} ماژول انتخاب‌شده؟\nاین عمل برگشت‌پذیر نیست.`)) return;
+  const modules = [...selected].map(k => {
+    const [path, version] = k.split('\0');
+    return { path, version };
+  });
+  const r = await fetch('/api/modules/delete-batch', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ modules })
+  });
+  const d = await r.json();
+  if (d.errors && d.errors.length) {
+    alert(`حذف شد: ${d.deleted}\nخطا: ${d.errors.join('\n')}`);
+  }
+  selected.clear();
+  updateSelectBar();
+  load(currentQ, currentPage, showingAll ? 5000 : perPage);
+}
+
+async function deleteAllConfirm() {
+  const n = totalModules;
+  if (!confirm(`حذف تمام ${n} ماژول از سامانه؟\n\nاین عمل برگشت‌پذیر نیست و همه بسته‌ها از دیسک و DB پاک می‌شوند.`)) return;
+  if (!confirm(`تأیید نهایی: آیا مطمئنید؟ تمام ${n} ماژول حذف می‌شود.`)) return;
+  const r = await fetch('/api/modules/delete-batch', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ delete_all: true })
+  });
+  const d = await r.json();
+  alert(`${d.deleted} ماژول حذف شد.`);
+  selected.clear();
+  load(currentQ, 1, perPage);
+}
+
+// ── Show All / Paged ─────────────────────────────────────────
+
+function showAll() {
+  showingAll = true;
+  perPage = 5000;
+  document.getElementById('show-all-btn').style.display   = 'none';
+  document.getElementById('show-paged-btn').style.display = '';
+  load(currentQ, 1, 5000);
+}
+
+function showPaged() {
+  showingAll = false;
+  perPage = 50;
+  currentPage = 1;
+  document.getElementById('show-all-btn').style.display   = '';
+  document.getElementById('show-paged-btn').style.display = 'none';
+  clearSelection();
+  load(currentQ, 1, 50);
+}
+
+// ── Pagination ───────────────────────────────────────────────
 
 function highlight(text, q) {
   const re = new RegExp('(' + q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&') + ')', 'gi');
@@ -150,25 +333,24 @@ function highlight(text, q) {
 }
 
 function esc(s) {
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
-function renderPagination(total, page, perPage) {
-  const pages     = Math.ceil(total / perPage);
+function renderPagination(total, page, pp) {
+  const pages     = Math.ceil(total / pp);
   const pageInfo  = document.getElementById('page-info');
   const pageBtns  = document.getElementById('page-buttons');
 
-  if (pages <= 1) {
-    pageInfo.textContent = total ? `${total} مورد` : '';
+  if (showingAll || pages <= 1) {
+    pageInfo.textContent = showingAll ? `نمایش همه ${total} مورد` : (total ? `${total} مورد` : '');
     pageBtns.innerHTML   = '';
     return;
   }
 
-  const from = (page - 1) * perPage + 1;
-  const to   = Math.min(page * perPage, total);
+  const from = (page - 1) * pp + 1;
+  const to   = Math.min(page * pp, total);
   pageInfo.textContent = `نمایش ${from}–${to} از ${total}`;
 
-  // show at most 7 page buttons
   let btns = '';
   const range = pageRange(page, pages);
   if (page > 1)
@@ -202,7 +384,8 @@ function pageRange(cur, total) {
 
 function goPage(p) {
   currentPage = p;
-  load(currentQ, p);
+  clearSelection();
+  load(currentQ, p, perPage);
   window.scrollTo({top:0,behavior:'smooth'});
 }
 
@@ -213,16 +396,9 @@ function onSearch() {
   timer = setTimeout(() => {
     currentQ    = q;
     currentPage = 1;
-    load(q, 1);
+    clearSelection();
+    load(q, 1, showingAll ? 5000 : perPage);
   }, 280);
-}
-
-async function deleteMod(path, version) {
-  if (!confirm(`حذف "${path}@${version}" از سامانه؟\nاین عمل برگشت‌پذیر نیست.`)) return;
-  const r = await fetch(`/api/modules/delete?path=${encodeURIComponent(path)}&version=${encodeURIComponent(version)}`, {method:'DELETE'});
-  const d = await r.json();
-  if (d.error) { alert('خطا: ' + d.error); return; }
-  load(currentQ, currentPage);
 }
 
 function clearSearch() {
@@ -230,7 +406,8 @@ function clearSearch() {
   document.getElementById('clear-btn').style.display = 'none';
   currentQ    = '';
   currentPage = 1;
-  load('', 1);
+  clearSelection();
+  load('', 1, showingAll ? 5000 : perPage);
   document.getElementById('search-input').focus();
 }
 
@@ -240,6 +417,6 @@ style.textContent = `.btn-active{background:var(--accent)!important;color:#fff!i
 document.head.appendChild(style);
 
 // initial load
-load('', 1);
+load('', 1, 50);
 </script>
 {{end}}

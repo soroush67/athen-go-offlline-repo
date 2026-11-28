@@ -77,6 +77,7 @@ func main() {
 	mux.HandleFunc("/api/logout", requireAuthAPI(apiLogout))
 	mux.HandleFunc("/api/repos", requireAuthAPI(reposHandler))
 	mux.HandleFunc("/api/repos/", requireAuthAPI(repoItemHandler))
+	mux.HandleFunc("/api/modules/delete-batch", requireAuthAPI(requireRole("admin", moduleDeleteBatchHandler)))
 	mux.HandleFunc("/api/modules/delete", requireAuthAPI(requireRole("admin", moduleDeleteHandler)))
 	mux.HandleFunc("/api/cache", requireAuthAPI(cacheHandler))
 	mux.HandleFunc("/api/prefetch", requireAuthAPI(prefetchHandler))
@@ -647,7 +648,13 @@ func modulesAPIHandler(w http.ResponseWriter, r *http.Request) {
 	if p, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && p > 0 {
 		page = p
 	}
-	const perPage = 50
+	perPage := 50
+	if pp, err := strconv.Atoi(r.URL.Query().Get("per_page")); err == nil && pp > 0 {
+		if pp > 5000 {
+			pp = 5000
+		}
+		perPage = pp
+	}
 	offset := (page - 1) * perPage
 
 	var mods []catalog.Module
@@ -712,6 +719,76 @@ func moduleDeleteHandler(w http.ResponseWriter, r *http.Request) {
 	authStore.LogActivity(nil, username, "module_delete", modPath+"@"+version, "success", clientIP(r))
 	log.Printf("module deleted by %s: %s@%s", username, modPath, version)
 	json.NewEncoder(w).Encode(map[string]string{"status": "deleted"})
+}
+
+func moduleDeleteBatchHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		w.WriteHeader(405)
+		return
+	}
+	var req struct {
+		Modules []struct {
+			Path    string `json:"path"`
+			Version string `json:"version"`
+		} `json:"modules"`
+		DeleteAll bool `json:"delete_all"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		w.WriteHeader(400)
+		json.NewEncoder(w).Encode(map[string]string{"error": "invalid json"})
+		return
+	}
+
+	u := currentUser(r)
+	username := "unknown"
+	if u != nil {
+		username = u.Username
+	}
+
+	athensStoragePath := env("ATHENS_STORAGE_PATH", "/app/storage")
+	w.Header().Set("Content-Type", "application/json")
+
+	if req.DeleteAll {
+		// حذف همه ماژول‌ها
+		mods, err := cat.List(5000, 0)
+		if err != nil {
+			w.WriteHeader(500)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		req.Modules = req.Modules[:0]
+		for _, m := range mods {
+			req.Modules = append(req.Modules, struct {
+				Path    string `json:"path"`
+				Version string `json:"version"`
+			}{m.Path, m.Version})
+		}
+	}
+
+	deleted := 0
+	var errs []string
+	for _, m := range req.Modules {
+		if m.Path == "" || m.Version == "" {
+			continue
+		}
+		modDir := filepath.Join(athensStoragePath, m.Path, m.Version)
+		os.RemoveAll(modDir)
+		if err := cat.DeleteModule(m.Path, m.Version); err != nil {
+			errs = append(errs, m.Path+"@"+m.Version+": "+err.Error())
+		} else {
+			deleted++
+		}
+	}
+
+	authStore.LogActivity(nil, username, "module_delete_batch", "",
+		fmt.Sprintf("deleted:%d errors:%d", deleted, len(errs)), clientIP(r))
+	log.Printf("batch delete by %s: %d deleted, %d errors", username, deleted, len(errs))
+
+	resp := map[string]any{"deleted": deleted}
+	if len(errs) > 0 {
+		resp["errors"] = errs
+	}
+	json.NewEncoder(w).Encode(resp)
 }
 
 // ─── API: users ───────────────────────────────────────────────────────────────
