@@ -36,6 +36,8 @@ func New(db *sql.DB) *Catalog {
 	return &Catalog{db: db}
 }
 
+func (c *Catalog) DB() *sql.DB { return c.db }
+
 // --- Modules ---
 
 func (c *Catalog) Upsert(path, version string) error {

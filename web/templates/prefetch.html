@@ -71,6 +71,19 @@
         <span id="file-name"></span>
       </div>
 
+      <!-- Deep mode toggle -->
+      <div style="margin-top:14px;padding:12px 14px;background:#f8fafc;border-radius:var(--radius);border:1px solid var(--border)">
+        <label style="display:flex;align-items:flex-start;gap:10px;cursor:pointer">
+          <input type="checkbox" id="deep-mode" style="margin-top:3px;cursor:pointer">
+          <div>
+            <div style="font-size:13px;font-weight:600;color:var(--text-primary)">دریافت عمیق (Deep Prefetch)</div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:2px">
+              وابستگی‌های هر وابستگی را هم دریافت می‌کند (ترانزیتیو). زمان بیشتری نیاز دارد.
+            </div>
+          </div>
+        </label>
+      </div>
+
       <button class="btn btn-primary" id="upload-btn" onclick="fetchGomod()"
               style="width:100%;justify-content:center;margin-top:12px" disabled>
         🚀 دریافت همه dependency ها
@@ -158,6 +171,15 @@ function setFile(f) {
   document.getElementById('upload-btn').disabled = false;
 }
 
+document.getElementById('deep-mode').addEventListener('change', function() {
+  const btn = document.getElementById('upload-btn');
+  if (!btn.disabled) {
+    btn.textContent = this.checked
+      ? '🌊 دریافت عمیق (همه وابستگی‌ها)'
+      : '🚀 دریافت همه dependency ها';
+  }
+});
+
 // ── single module ────────────────────────────
 function setLatest() {
   document.getElementById('mod-version').value = 'latest';
@@ -218,8 +240,10 @@ async function fetchGomod() {
   clearResults();
   document.getElementById('results-card').style.display = 'block';
 
+  const deep = document.getElementById('deep-mode').checked;
   const form = new FormData();
   form.append('gomod', selectedFile, 'go.mod');
+  if (deep) form.append('deep', 'true');
 
   try {
     // show progress bar (indeterminate)
@@ -227,7 +251,8 @@ async function fetchGomod() {
     bar.style.display = 'block';
     document.getElementById('progress-bar').style.width = '30%';
 
-    const r = await fetch('/api/prefetch/gomod', {method:'POST', body: form});
+    const url = '/api/prefetch/gomod' + (deep ? '?deep=true' : '');
+    const r = await fetch(url, {method:'POST', body: form});
     const d = await r.json();
 
     if (d.error) {

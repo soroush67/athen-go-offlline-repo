@@ -5,9 +5,12 @@
 
 {{define "content"}}
 <div class="page-header">
-  <div>
-    <div class="page-title">📦 Cached Modules</div>
-    <div class="page-subtitle" id="subtitle">در حال بارگذاری...</div>
+  <div style="display:flex;align-items:center;gap:12px">
+    <a href="/ui/" class="btn btn-ghost btn-sm" title="برگشت به داشبورد" style="padding:6px 10px;font-size:13px">← داشبورد</a>
+    <div>
+      <div class="page-title">📦 Cached Modules</div>
+      <div class="page-subtitle" id="subtitle">در حال بارگذاری...</div>
+    </div>
   </div>
   {{if .User}}{{if eq .User.Role "admin"}}
   <button class="btn btn-danger btn-sm" onclick="deleteAllConfirm()" id="delete-all-btn" style="display:none">

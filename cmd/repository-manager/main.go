@@ -343,13 +343,15 @@ func uiRouter(w http.ResponseWriter, r *http.Request) {
 
 type dashboardPageData struct {
 	baseData
-	AthensOK   bool
-	DBOK       bool
-	TotalMods  int
-	TotalRepos int
-	LastSync   string
-	ProxyURL   string
-	RecentMods []catalog.Module
+	AthensOK        bool
+	DBOK            bool
+	TotalMods       int
+	TotalRepos      int
+	LastSync        string
+	ProxyURL        string
+	RecentMods      []catalog.Module
+	DBSizeHuman     string
+	StorageSizeHuman string
 }
 
 func dashboardPage(w http.ResponseWriter, r *http.Request, base baseData) {
@@ -368,6 +370,17 @@ func dashboardPage(w http.ResponseWriter, r *http.Request, base baseData) {
 	d.TotalMods, _ = cat.Count()
 	d.TotalRepos, _ = cat.CountRepos()
 	d.RecentMods, _ = cat.List(5, 0)
+
+	// DB size
+	var dbBytes int64
+	cat.DB().QueryRow(`SELECT pg_database_size(current_database())`).Scan(&dbBytes)
+	d.DBSizeHuman = humanBytes(dbBytes)
+
+	// Athens storage size
+	storagePath := env("ATHENS_STORAGE_PATH", "/var/lib/athens")
+	storageBytes, _ := dirStats(storagePath)
+	d.StorageSizeHuman = humanBytes(storageBytes)
+	_ = storageBytes
 
 	renderTemplate(w, "dashboard.html", d)
 }
@@ -1121,6 +1134,8 @@ func prefetchGomodHandler(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(405)
 		return
 	}
+	deep := r.URL.Query().Get("deep") == "true" || r.FormValue("deep") == "true"
+
 	r.ParseMultipartForm(8 << 20)
 	file, _, err := r.FormFile("gomod")
 	if err != nil {
@@ -1144,15 +1159,6 @@ func prefetchGomodHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var results []PrefetchResult
-	for _, req := range mf.Require {
-		res := warmModuleWithFallback(req.Mod.Path, req.Mod.Version)
-		if res.Status == "ok" {
-			cat.Upsert(req.Mod.Path, req.Mod.Version)
-		}
-		results = append(results, res)
-	}
-
 	goVersion := ""
 	if mf.Go != nil {
 		goVersion = mf.Go.Version
@@ -1162,19 +1168,99 @@ func prefetchGomodHandler(w http.ResponseWriter, r *http.Request) {
 		toolchain = mf.Toolchain.Name
 	}
 
+	// BFS: seed queue from go.mod, then expand transitively if deep=true
+	type modKey struct{ Path, Version string }
+	visited := map[modKey]bool{}
+	queue := []modKey{}
+	for _, req := range mf.Require {
+		k := modKey{req.Mod.Path, req.Mod.Version}
+		if !visited[k] {
+			visited[k] = true
+			queue = append(queue, k)
+		}
+	}
+
+	var results []PrefetchResult
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+
+		res := warmModuleWithFallback(cur.Path, cur.Version)
+		if res.Status == "ok" {
+			cat.Upsert(cur.Path, cur.Version)
+		}
+		results = append(results, res)
+
+		if !deep || res.Status != "ok" {
+			continue
+		}
+
+		// fetch the .mod file of this dependency and queue its requires
+		deps := fetchTransitiveDeps(cur.Path, cur.Version)
+		for _, d := range deps {
+			k := modKey{d.Path, d.Version}
+			if !visited[k] {
+				visited[k] = true
+				queue = append(queue, k)
+			}
+		}
+	}
+
 	u := currentUser(r)
 	uname := "unknown"
 	if u != nil {
 		uname = u.Username
 	}
+	mode := "shallow"
+	if deep {
+		mode = "deep"
+	}
 	authStore.LogActivity(nil, uname, "prefetch_gomod", mf.Module.Mod.Path,
-		fmt.Sprintf("%d packages", len(results)), clientIP(r))
+		fmt.Sprintf("%d packages (%s)", len(results), mode), clientIP(r))
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
 		"go_version": goVersion, "toolchain": toolchain,
-		"module": mf.Module.Mod.Path, "total": len(results), "results": results,
+		"module": mf.Module.Mod.Path, "total": len(results),
+		"deep": deep, "results": results,
 	})
+}
+
+// fetchTransitiveDeps reads the .mod file for a module from Athens storage
+// (or falls back to Athens proxy) and returns its require list.
+func fetchTransitiveDeps(modPath, version string) []struct{ Path, Version string } {
+	storagePath := env("ATHENS_STORAGE_PATH", "/var/lib/athens")
+	modFile := filepath.Join(storagePath, filepath.FromSlash(modPath), "@v", version+".mod")
+
+	var data []byte
+	if b, err := os.ReadFile(modFile); err == nil {
+		data = b
+	} else {
+		// fallback: fetch from Athens proxy
+		url := fmt.Sprintf("%s/%s/@v/%s.mod", athensURL, modPath, version)
+		resp, err := http.Get(url)
+		if err != nil || resp.StatusCode != 200 {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			return nil
+		}
+		data, _ = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+	}
+
+	mf, err := modfile.Parse("go.mod", data, nil)
+	if err != nil {
+		return nil
+	}
+	var deps []struct{ Path, Version string }
+	for _, req := range mf.Require {
+		if req.Indirect {
+			continue // skip indirect to limit explosion; can be changed to include all
+		}
+		deps = append(deps, struct{ Path, Version string }{req.Mod.Path, req.Mod.Version})
+	}
+	return deps
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
