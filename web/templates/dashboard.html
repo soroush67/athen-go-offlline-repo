@@ -1,0 +1,138 @@
+{{template "base" .}}
+
+{{define "title"}}Dashboard — GoRepo{{end}}
+{{define "pagetitle"}}Dashboard{{end}}
+
+{{define "content"}}
+<div class="stats-grid">
+
+  <div class="stat-card">
+    <div class="stat-icon indigo">📦</div>
+    <div class="stat-info">
+      <div class="stat-value">{{.TotalMods}}</div>
+      <div class="stat-label">Cached Modules</div>
+    </div>
+  </div>
+
+  <div class="stat-card">
+    <div class="stat-icon blue">⬡</div>
+    <div class="stat-info">
+      <div class="stat-value">{{.TotalRepos}}</div>
+      <div class="stat-label">Repositories</div>
+    </div>
+  </div>
+
+  <div class="stat-card">
+    <div class="stat-icon {{if .AthensOK}}green{{else}}red{{end}}">
+      {{if .AthensOK}}✦{{else}}✗{{end}}
+    </div>
+    <div class="stat-info">
+      <div class="stat-value" style="font-size:17px;margin-top:4px">Athens</div>
+      <div class="stat-label">Proxy Engine</div>
+      <span class="stat-badge {{if .AthensOK}}ok{{else}}error{{end}}">
+        <span class="dot {{if .AthensOK}}dot-green{{else}}dot-red{{end}}"></span>
+        {{if .AthensOK}}Healthy{{else}}Error{{end}}
+      </span>
+    </div>
+  </div>
+
+  <div class="stat-card">
+    <div class="stat-icon green">🗄</div>
+    <div class="stat-info">
+      <div class="stat-value" style="font-size:17px;margin-top:4px">Database</div>
+      <div class="stat-label">PostgreSQL 18</div>
+      <span class="stat-badge ok">
+        <span class="dot dot-green"></span>
+        Healthy
+      </span>
+    </div>
+  </div>
+
+</div>
+
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:24px">
+
+  <div class="card">
+    <div class="card-header">
+      <span class="card-title">🔗 Go Proxy URL</span>
+    </div>
+    <div class="card-body">
+      <p class="text-secondary text-sm" style="margin-bottom:10px">
+        در پروژه‌های Go از این آدرس به عنوان GOPROXY استفاده کنید:
+      </p>
+      <div class="code-block">
+        <code id="proxy-url">GOPROXY={{.ProxyURL}} go get module@version</code>
+        <button class="copy-btn" onclick="copyProxy()">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <span class="card-title">🔄 Last Sync</span>
+    </div>
+    <div class="card-body">
+      {{if .LastSync}}
+      <div style="font-size:22px;font-weight:700;color:#0f172a;margin-bottom:4px">{{.LastSync}}</div>
+      <div class="text-secondary text-sm">آخرین همگام‌سازی با Athens</div>
+      <div style="margin-top:10px">
+        <span class="stat-badge ok">sync interval: 60s</span>
+      </div>
+      {{else}}
+      <div class="empty-state" style="padding:16px 0">
+        <div class="empty-desc">هنوز sync انجام نشده — هر ۶۰ ثانیه یکبار اجرا می‌شود</div>
+      </div>
+      {{end}}
+    </div>
+  </div>
+
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <span class="card-title">📋 آخرین ماژول‌های کش‌شده</span>
+    <a href="/ui/modules" class="btn btn-ghost btn-sm">مشاهده همه</a>
+  </div>
+  {{if .RecentMods}}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Module Path</th>
+          <th>Version</th>
+          <th>Cached At</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .RecentMods}}
+        <tr>
+          <td class="mono">{{.Path}}</td>
+          <td><span class="badge badge-proxy">{{.Version}}</span></td>
+          <td class="text-secondary text-sm">{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <div class="empty-state">
+    <div class="empty-icon">📭</div>
+    <div class="empty-title">هنوز ماژولی کش نشده</div>
+    <div class="empty-desc">با تنظیم GOPROXY=http://[host]:3000 ماژول‌ها دریافت می‌شوند</div>
+  </div>
+  {{end}}
+</div>
+{{end}}
+
+{{define "scripts"}}
+<script>
+function copyProxy() {
+  const text = 'GOPROXY={{.ProxyURL}}';
+  navigator.clipboard.writeText(text).then(() => {
+    const btn = document.querySelector('.copy-btn');
+    btn.textContent = 'Copied!';
+    setTimeout(() => btn.textContent = 'Copy', 2000);
+  });
+}
+</script>
+{{end}}

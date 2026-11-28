@@ -1,0 +1,96 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: "no"
+    environment:
+      POSTGRES_DB: repository
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - type: bind
+        source: ${DATA_ROOT:?set DATA_ROOT}/postgresql
+        target: /var/lib/postgresql
+        bind:
+          create_host_path: false
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d repository"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  athens:
+    image: gomods/athens:v0.20.0
+    restart: "no"
+    environment:
+      ATHENS_STORAGE_TYPE: ${ATHENS_STORAGE_TYPE:-disk}
+      ATHENS_DISK_STORAGE_ROOT: ${ATHENS_DISK_STORAGE_ROOT:-/var/lib/athens}
+      ATHENS_GO_BINARY_ENV_VARS: "GOPROXY=https://proxy.golang.org,direct"
+      ATHENS_GONOSUMDB: ${ATHENS_GONOSUMDB:-}
+      ATHENS_GONOSUMCHECK: ${ATHENS_GONOSUMCHECK:-}
+      GIN_MODE: release
+    volumes:
+      - type: bind
+        source: ${DATA_ROOT:?set DATA_ROOT}/athens
+        target: /var/lib/athens
+        bind:
+          create_host_path: false
+    networks:
+      - internal
+      - egress
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  manager:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: "no"
+    environment:
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/repository?sslmode=disable
+      ATHENS_URL: http://athens:3000
+      LISTEN_ADDR: :8081
+      MIGRATIONS_DIR: /migrations
+    volumes:
+      - type: bind
+        source: ${DATA_ROOT:?set DATA_ROOT}/logs
+        target: /var/log/app
+        bind:
+          create_host_path: false
+    networks:
+      - internal
+      - frontend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      athens:
+        condition: service_healthy
+
+  nginx:
+    image: nginx:1.30-alpine
+    restart: "no"
+    ports:
+      - "3000:80"
+    volumes:
+      - type: bind
+        source: ../nginx/nginx.conf
+        target: /etc/nginx/nginx.conf
+        read_only: true
+    networks:
+      - frontend
+      - internal
+    depends_on:
+      - manager
+
+networks:
+  internal:
+    driver: bridge
+    internal: true
+  egress:
+    driver: bridge
+  frontend:
+    driver: bridge

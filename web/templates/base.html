@@ -1,0 +1,62 @@
+{{define "base"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{block "title" .}}GoRepo{{end}}</title>
+<link rel="stylesheet" href="/ui/static/style.css">
+</head>
+<body>
+<div class="layout">
+
+  <aside class="sidebar">
+    <div class="sidebar-brand">
+      <a href="/ui/" class="brand-logo">
+        <div class="brand-icon">📦</div>
+        <div>
+          <div class="brand-name">GoRepo</div>
+          <div class="brand-tagline">Module Repository Manager</div>
+        </div>
+      </a>
+    </div>
+
+    <nav class="sidebar-nav">
+      <div class="nav-section-label">Menu</div>
+      <a href="/ui/"       class="nav-link {{if eq .ActivePage "dashboard"}}active{{end}}">
+        <span class="icon">◈</span> Dashboard
+      </a>
+      <a href="/ui/repos"   class="nav-link {{if eq .ActivePage "repos"}}active{{end}}">
+        <span class="icon">⬡</span> Repositories
+      </a>
+      <a href="/ui/modules" class="nav-link {{if eq .ActivePage "modules"}}active{{end}}">
+        <span class="icon">⬢</span> Modules
+      </a>
+    </nav>
+
+    <div class="sidebar-footer">
+      <a href="/ui/logout" class="logout-btn">
+        <span>⎋</span> Logout
+      </a>
+    </div>
+  </aside>
+
+  <div class="main">
+    <div class="topbar">
+      <span class="topbar-title">{{block "pagetitle" .}}GoRepo{{end}}</span>
+      <div class="topbar-right">
+        <div class="user-badge">
+          <div class="user-avatar">A</div>
+          admin
+        </div>
+      </div>
+    </div>
+
+    <div class="content">
+      {{block "content" .}}{{end}}
+    </div>
+  </div>
+
+</div>
+{{block "scripts" .}}{{end}}
+</body>
+</html>{{end}}

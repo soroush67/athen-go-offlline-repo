@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ورود — GoRepo</title>
+<link rel="stylesheet" href="/ui/static/style.css">
+<style>
+  body { direction: rtl; }
+  .form-input { text-align: right; }
+</style>
+</head>
+<body>
+<div class="login-page">
+  <div class="login-card">
+    <div class="login-logo">
+      <div class="login-logo-icon">📦</div>
+      <div class="login-logo-text">
+        <h1>GoRepo</h1>
+        <p>مدیریت مخزن ماژول‌های Go</p>
+      </div>
+    </div>
+
+    <p class="login-title">ورود به پنل مدیریت</p>
+
+    {{if .Error}}
+    <div class="alert alert-error">
+      <span>⚠</span>
+      <span>{{.Error}}</span>
+    </div>
+    {{end}}
+
+    <form method="POST" action="/ui/login">
+      <div class="form-group">
+        <label class="form-label" for="username">نام کاربری</label>
+        <input class="form-input" id="username" name="username" type="text"
+               placeholder="admin" required autocomplete="username">
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="password">رمز عبور</label>
+        <input class="form-input" id="password" name="password" type="password"
+               placeholder="••••••••" required autocomplete="current-password">
+      </div>
+      <button class="btn btn-primary" type="submit" style="width:100%; justify-content:center; padding:10px;">
+        ورود
+      </button>
+    </form>
+  </div>
+</div>
+</body>
+</html>

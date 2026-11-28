@@ -1,0 +1,204 @@
+{{template "base" .}}
+
+{{define "title"}}Repositories — GoRepo{{end}}
+{{define "pagetitle"}}Repositories{{end}}
+
+{{define "content"}}
+<div class="page-header">
+  <div>
+    <div class="page-title">Repositories</div>
+    <div class="page-subtitle">مدیریت مخازن proxy، hosted و group</div>
+  </div>
+  <button class="btn btn-primary" onclick="openModal()">
+    <span>＋</span> افزودن Repository
+  </button>
+</div>
+
+{{if .Flash}}
+<div class="alert alert-success" style="margin-bottom:16px">
+  <span>✓</span> <span>{{.Flash}}</span>
+</div>
+{{end}}
+
+{{if .Error}}
+<div class="alert alert-error" style="margin-bottom:16px">
+  <span>⚠</span> <span>{{.Error}}</span>
+</div>
+{{end}}
+
+{{if .Repos}}
+<div class="repos-grid">
+  {{range .Repos}}
+  <div class="repo-card {{if not .Enabled}}disabled{{end}}" id="repo-{{.ID}}">
+    <div class="repo-card-header">
+      <span class="repo-name">{{.Name}}</span>
+      <div class="repo-card-actions">
+        <span class="badge badge-{{.Type}}">{{.Type}}</span>
+        <span class="badge {{if .Enabled}}badge-enabled{{else}}badge-disabled{{end}}">
+          {{if .Enabled}}active{{else}}disabled{{end}}
+        </span>
+      </div>
+    </div>
+
+    {{if .Description}}
+    <div class="repo-desc">{{.Description}}</div>
+    {{end}}
+
+    {{if .UpstreamURL}}
+    <div class="repo-url">🔗 {{.UpstreamURL}}</div>
+    {{end}}
+
+    <div class="repo-meta">
+      <span class="text-sm text-secondary">ایجاد: {{.CreatedAt.Format "2006-01-02"}}</span>
+    </div>
+
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;padding-top:10px;border-top:1px solid #f1f5f9">
+      <label class="toggle-wrap" title="{{if .Enabled}}غیرفعال کردن{{else}}فعال کردن{{end}}">
+        <div class="toggle">
+          <input type="checkbox" {{if .Enabled}}checked{{end}}
+                 onchange="toggleRepo({{.ID}}, this)">
+          <span class="toggle-track"></span>
+        </div>
+        <span class="text-sm text-secondary">{{if .Enabled}}فعال{{else}}غیرفعال{{end}}</span>
+      </label>
+      <button class="btn btn-danger btn-sm btn-icon" title="حذف"
+              onclick="deleteRepo({{.ID}}, '{{.Name}}')">🗑</button>
+    </div>
+  </div>
+  {{end}}
+</div>
+{{else}}
+<div class="card">
+  <div class="empty-state">
+    <div class="empty-icon">📂</div>
+    <div class="empty-title">هنوز Repository‌ای وجود ندارد</div>
+    <div class="empty-desc">با کلیک روی دکمه «افزودن Repository» شروع کنید</div>
+  </div>
+</div>
+{{end}}
+
+<!-- Add Repo Modal -->
+<div class="modal-overlay" id="add-modal">
+  <div class="modal">
+    <div class="modal-header">
+      <span class="modal-title">افزودن Repository جدید</span>
+      <button class="modal-close" onclick="closeModal()">×</button>
+    </div>
+    <form method="POST" action="/ui/repos">
+      <div class="modal-body">
+        <div class="form-group">
+          <label class="form-label" for="repo-name">
+            نام <span class="required">*</span>
+          </label>
+          <input class="form-input" id="repo-name" name="name" type="text"
+                 placeholder="my-proxy" required pattern="[a-z0-9\-]+"
+                 title="فقط حروف کوچک، اعداد و خط تیره مجاز است">
+          <div class="form-hint">مثال: central-proxy، internal-hosted</div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="repo-type">
+            نوع <span class="required">*</span>
+          </label>
+          <select class="form-select" id="repo-type" name="type" required onchange="onTypeChange(this.value)">
+            <option value="">انتخاب کنید...</option>
+            <option value="proxy">Proxy — دریافت از upstream</option>
+            <option value="hosted">Hosted — آپلود داخلی</option>
+            <option value="group">Group — ترکیب چند repo</option>
+          </select>
+        </div>
+
+        <div class="form-group" id="url-group">
+          <label class="form-label" for="repo-url">
+            Upstream URL <span class="required" id="url-required" style="display:none">*</span>
+          </label>
+          <input class="form-input" id="repo-url" name="upstream_url" type="url"
+                 placeholder="https://proxy.golang.org">
+          <div class="form-hint">برای نوع proxy الزامی است</div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="repo-desc">توضیحات</label>
+          <input class="form-input" id="repo-desc" name="description" type="text"
+                 placeholder="توضیح کوتاه (اختیاری)">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">انصراف</button>
+        <button type="submit" class="btn btn-primary">ذخیره Repository</button>
+      </div>
+    </form>
+  </div>
+</div>
+{{end}}
+
+{{define "scripts"}}
+<script>
+function openModal() {
+  document.getElementById('add-modal').classList.add('open');
+}
+function closeModal() {
+  document.getElementById('add-modal').classList.remove('open');
+}
+document.getElementById('add-modal').addEventListener('click', function(e) {
+  if (e.target === this) closeModal();
+});
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape') closeModal();
+});
+
+function onTypeChange(type) {
+  const urlRequired = document.getElementById('url-required');
+  const urlInput = document.getElementById('repo-url');
+  if (type === 'proxy') {
+    urlRequired.style.display = 'inline';
+    urlInput.required = true;
+  } else {
+    urlRequired.style.display = 'none';
+    urlInput.required = false;
+  }
+}
+
+async function toggleRepo(id, checkbox) {
+  const label = checkbox.closest('.toggle-wrap').querySelector('.text-sm');
+  try {
+    const res = await fetch(`/api/repos/${id}/toggle`, { method: 'PUT' });
+    const data = await res.json();
+    label.textContent = data.enabled ? 'فعال' : 'غیرفعال';
+    const card = document.getElementById(`repo-${id}`);
+    if (data.enabled) {
+      card.classList.remove('disabled');
+    } else {
+      card.classList.add('disabled');
+    }
+    // update status badge
+    const badges = card.querySelectorAll('.badge');
+    badges.forEach(b => {
+      if (b.textContent.trim() === 'active' || b.textContent.trim() === 'disabled') {
+        b.textContent = data.enabled ? 'active' : 'disabled';
+        b.className = 'badge ' + (data.enabled ? 'badge-enabled' : 'badge-disabled');
+      }
+    });
+  } catch(e) {
+    checkbox.checked = !checkbox.checked;
+    alert('خطا در تغییر وضعیت');
+  }
+}
+
+async function deleteRepo(id, name) {
+  if (!confirm(`آیا از حذف "${name}" اطمینان دارید؟`)) return;
+  try {
+    const res = await fetch(`/api/repos/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      const card = document.getElementById(`repo-${id}`);
+      card.style.transition = 'opacity .3s, transform .3s';
+      card.style.opacity = '0';
+      card.style.transform = 'scale(.95)';
+      setTimeout(() => card.remove(), 300);
+    }
+  } catch(e) {
+    alert('خطا در حذف');
+  }
+}
+</script>
+{{end}}
