@@ -46,6 +46,7 @@ services:
       retries: 5
 
   manager:
+    image: ${MANAGER_IMAGE:-gorep-manager:latest}
     build:
       context: ../..
       dockerfile: Dockerfile
@@ -56,6 +57,8 @@ services:
       LISTEN_ADDR: :8081
       MIGRATIONS_DIR: /migrations
       NGINX_CACHE_DIR: /app/nginx-cache
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASS: ${ADMIN_PASS:-admin123}
     volumes:
       - type: bind
         source: ${DATA_ROOT:?set DATA_ROOT}/logs
@@ -80,7 +83,7 @@ services:
     image: nginx:1.30-alpine
     restart: "no"
     ports:
-      - "3000:80"
+      - "${LISTEN_PORT:-3000}:80"
     volumes:
       - type: bind
         source: ../nginx/nginx.conf
