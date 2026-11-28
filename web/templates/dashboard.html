@@ -50,7 +50,7 @@
 
 </div>
 
-<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:24px">
+<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px;margin-bottom:24px">
 
   <div class="card">
     <div class="card-header">
@@ -83,6 +83,21 @@
         <div class="empty-desc">هنوز sync انجام نشده — هر ۶۰ ثانیه یکبار اجرا می‌شود</div>
       </div>
       {{end}}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <span class="card-title">🗂 Nginx Cache</span>
+    </div>
+    <div class="card-body">
+      <div id="cache-size" style="font-size:22px;font-weight:700;color:#0f172a;margin-bottom:4px">—</div>
+      <div class="text-secondary text-sm" id="cache-files">در حال بارگذاری...</div>
+      <div style="margin-top:14px">
+        <button class="btn btn-danger btn-sm" id="clear-cache-btn" onclick="clearCache()">
+          🗑 پاکسازی Cache
+        </button>
+      </div>
     </div>
   </div>
 
@@ -127,12 +142,48 @@
 {{define "scripts"}}
 <script>
 function copyProxy() {
-  const text = 'GOPROXY={{.ProxyURL}}';
-  navigator.clipboard.writeText(text).then(() => {
+  navigator.clipboard.writeText('GOPROXY={{.ProxyURL}}').then(() => {
     const btn = document.querySelector('.copy-btn');
     btn.textContent = 'Copied!';
     setTimeout(() => btn.textContent = 'Copy', 2000);
   });
 }
+
+async function loadCacheStats() {
+  try {
+    const r = await fetch('/api/cache');
+    const d = await r.json();
+    document.getElementById('cache-size').textContent = d.size_human || '0 B';
+    document.getElementById('cache-files').textContent = `${d.files || 0} فایل کش‌شده`;
+  } catch(e) {
+    document.getElementById('cache-files').textContent = 'خطا در بارگذاری';
+  }
+}
+
+async function clearCache() {
+  if (!confirm('آیا از پاکسازی کامل nginx cache اطمینان دارید؟')) return;
+  const btn = document.getElementById('clear-cache-btn');
+  btn.disabled = true;
+  btn.textContent = '...در حال پاکسازی';
+  try {
+    const r = await fetch('/api/cache', { method: 'DELETE' });
+    const d = await r.json();
+    if (d.status === 'cleared') {
+      btn.textContent = '✓ پاک شد';
+      btn.style.background = 'var(--success)';
+      await loadCacheStats();
+      setTimeout(() => {
+        btn.disabled = false;
+        btn.textContent = '🗑 پاکسازی Cache';
+        btn.style.background = '';
+      }, 3000);
+    }
+  } catch(e) {
+    btn.textContent = 'خطا';
+    btn.disabled = false;
+  }
+}
+
+loadCacheStats();
 </script>
 {{end}}

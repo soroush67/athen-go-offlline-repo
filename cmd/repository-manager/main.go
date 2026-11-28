@@ -65,6 +65,7 @@ func main() {
 	mux.HandleFunc("/api/repos", requireAuthAPI(reposHandler))
 	mux.HandleFunc("/api/repos/", requireAuthAPI(repoItemHandler))
 	mux.HandleFunc("/api/modules", requireAuthAPI(modulesAPIHandler))
+	mux.HandleFunc("/api/cache", requireAuthAPI(cacheHandler))
 
 	log.Printf("manager listening on %s", addr)
 	log.Fatal(http.ListenAndServe(addr, mux))
@@ -489,6 +490,65 @@ func modulesAPIHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 var tmplFuncs = template.FuncMap{"lower": strings.ToLower}
+
+// ─── Cache handler ────────────────────────────────────────────────────────────
+
+func cacheHandler(w http.ResponseWriter, r *http.Request) {
+	cacheDir := env("NGINX_CACHE_DIR", "/app/nginx-cache")
+	w.Header().Set("Content-Type", "application/json")
+
+	switch r.Method {
+	case http.MethodGet:
+		size, files := dirStats(cacheDir)
+		json.NewEncoder(w).Encode(map[string]any{
+			"size_bytes": size,
+			"size_human": humanBytes(size),
+			"files":      files,
+		})
+
+	case http.MethodDelete:
+		entries, err := os.ReadDir(cacheDir)
+		if err != nil {
+			w.WriteHeader(500)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		for _, e := range entries {
+			os.RemoveAll(filepath.Join(cacheDir, e.Name()))
+		}
+		log.Printf("nginx cache cleared by admin")
+		json.NewEncoder(w).Encode(map[string]string{"status": "cleared"})
+
+	default:
+		w.WriteHeader(405)
+	}
+}
+
+func dirStats(dir string) (int64, int64) {
+	var size, files int64
+	filepath.Walk(dir, func(_ string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return nil
+		}
+		size += info.Size()
+		files++
+		return nil
+	})
+	return size, files
+}
+
+func humanBytes(b int64) string {
+	const unit = 1024
+	if b < unit {
+		return fmt.Sprintf("%d B", b)
+	}
+	div, exp := int64(unit), 0
+	for n := b / unit; n >= unit; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cB", float64(b)/float64(div), "KMGTPE"[exp])
+}
 
 func renderTemplate(w http.ResponseWriter, name string, data any) {
 	var t *template.Template

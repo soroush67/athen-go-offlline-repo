@@ -55,10 +55,16 @@ services:
       ATHENS_URL: http://athens:3000
       LISTEN_ADDR: :8081
       MIGRATIONS_DIR: /migrations
+      NGINX_CACHE_DIR: /app/nginx-cache
     volumes:
       - type: bind
         source: ${DATA_ROOT:?set DATA_ROOT}/logs
         target: /var/log/app
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DATA_ROOT:?set DATA_ROOT}/nginx-cache
+        target: /app/nginx-cache
         bind:
           create_host_path: false
     networks:
@@ -80,6 +86,11 @@ services:
         source: ../nginx/nginx.conf
         target: /etc/nginx/nginx.conf
         read_only: true
+      - type: bind
+        source: ${DATA_ROOT:?set DATA_ROOT}/nginx-cache
+        target: /var/cache/nginx/gorep
+        bind:
+          create_host_path: false
     networks:
       - frontend
       - internal
