@@ -24,6 +24,7 @@ type Repository struct {
 	UpstreamURL string    `json:"upstream_url"`
 	Description string    `json:"description"`
 	Enabled     bool      `json:"enabled"`
+	Priority    int       `json:"priority"`
 	CreatedAt   time.Time `json:"created_at"`
 }
 
@@ -124,16 +125,33 @@ func (c *Catalog) RecordSync(count int) error {
 
 func (c *Catalog) CreateRepo(r Repository) (Repository, error) {
 	err := c.db.QueryRow(`
-		INSERT INTO repositories (name, type, upstream_url, description, enabled)
-		VALUES ($1,$2,$3,$4,$5) RETURNING id, created_at
-	`, r.Name, r.Type, r.UpstreamURL, r.Description, r.Enabled).Scan(&r.ID, &r.CreatedAt)
+		INSERT INTO repositories (name, type, upstream_url, description, enabled, priority)
+		VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, created_at
+	`, r.Name, r.Type, r.UpstreamURL, r.Description, r.Enabled, r.Priority).Scan(&r.ID, &r.CreatedAt)
 	return r, err
+}
+
+func (c *Catalog) GetRepo(id int) (Repository, error) {
+	var r Repository
+	err := c.db.QueryRow(`
+		SELECT id, name, type, upstream_url, description, enabled, priority, created_at
+		FROM repositories WHERE id=$1
+	`, id).Scan(&r.ID, &r.Name, &r.Type, &r.UpstreamURL, &r.Description, &r.Enabled, &r.Priority, &r.CreatedAt)
+	return r, err
+}
+
+func (c *Catalog) UpdateRepo(id int, r Repository) error {
+	_, err := c.db.Exec(`
+		UPDATE repositories SET name=$1, type=$2, upstream_url=$3, description=$4, priority=$5
+		WHERE id=$6
+	`, r.Name, r.Type, r.UpstreamURL, r.Description, r.Priority, id)
+	return err
 }
 
 func (c *Catalog) ListRepos() ([]Repository, error) {
 	rows, err := c.db.Query(`
-		SELECT id, name, type, upstream_url, description, enabled, created_at
-		FROM repositories ORDER BY created_at ASC
+		SELECT id, name, type, upstream_url, description, enabled, priority, created_at
+		FROM repositories ORDER BY priority ASC, created_at ASC
 	`)
 	if err != nil {
 		return nil, err
@@ -142,7 +160,7 @@ func (c *Catalog) ListRepos() ([]Repository, error) {
 	var repos []Repository
 	for rows.Next() {
 		var r Repository
-		if err := rows.Scan(&r.ID, &r.Name, &r.Type, &r.UpstreamURL, &r.Description, &r.Enabled, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.Type, &r.UpstreamURL, &r.Description, &r.Enabled, &r.Priority, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		repos = append(repos, r)

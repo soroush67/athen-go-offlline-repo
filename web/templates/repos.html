@@ -52,6 +52,10 @@
       <span class="text-sm text-secondary">ایجاد: {{.CreatedAt.Format "2006-01-02"}}</span>
     </div>
 
+    <div class="repo-meta" style="margin-top:4px">
+      <span class="text-sm text-secondary">اولویت: {{.Priority}}</span>
+    </div>
+
     <div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;padding-top:10px;border-top:1px solid #f1f5f9">
       <label class="toggle-wrap" title="{{if .Enabled}}غیرفعال کردن{{else}}فعال کردن{{end}}">
         <div class="toggle">
@@ -61,8 +65,12 @@
         </div>
         <span class="text-sm text-secondary">{{if .Enabled}}فعال{{else}}غیرفعال{{end}}</span>
       </label>
-      <button class="btn btn-danger btn-sm btn-icon" title="حذف"
-              onclick="deleteRepo({{.ID}}, '{{.Name}}')">🗑</button>
+      <div style="display:flex;gap:6px">
+        <button class="btn btn-ghost btn-sm" title="ویرایش"
+                onclick="openEdit({{.ID}})">✏️</button>
+        <button class="btn btn-danger btn-sm btn-icon" title="حذف"
+                onclick="deleteRepo({{.ID}}, '{{.Name}}')">🗑</button>
+      </div>
     </div>
   </div>
   {{end}}
@@ -76,6 +84,50 @@
   </div>
 </div>
 {{end}}
+
+<!-- Edit Repo Modal -->
+<div class="modal-overlay" id="edit-modal">
+  <div class="modal">
+    <div class="modal-header">
+      <span class="modal-title">ویرایش Repository</span>
+      <button class="modal-close" onclick="closeEdit()">×</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="edit-id">
+      <div class="form-group">
+        <label class="form-label">نام <span class="required">*</span></label>
+        <input class="form-input" id="edit-name" type="text" placeholder="my-proxy"
+               pattern="[a-z0-9\-]+" title="فقط حروف کوچک، اعداد و خط تیره مجاز است">
+      </div>
+      <div class="form-group">
+        <label class="form-label">نوع <span class="required">*</span></label>
+        <select class="form-select" id="edit-type" onchange="onEditTypeChange(this.value)">
+          <option value="proxy">Proxy — دریافت از upstream</option>
+          <option value="hosted">Hosted — آپلود داخلی</option>
+          <option value="group">Group — ترکیب چند repo</option>
+        </select>
+      </div>
+      <div class="form-group" id="edit-url-group">
+        <label class="form-label">Upstream URL</label>
+        <input class="form-input" id="edit-url" type="url" placeholder="https://proxy.golang.org">
+        <div class="form-hint">برای نوع proxy الزامی است</div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">توضیحات</label>
+        <input class="form-input" id="edit-desc" type="text" placeholder="توضیح کوتاه (اختیاری)">
+      </div>
+      <div class="form-group">
+        <label class="form-label">اولویت (عدد کمتر = بالاتر)</label>
+        <input class="form-input" id="edit-priority" type="number" min="0" value="0">
+        <div class="form-hint">ترتیب تلاش برای دریافت بسته‌ها از proxy ها</div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-ghost" onclick="closeEdit()">انصراف</button>
+      <button type="button" class="btn btn-primary" onclick="saveEdit()">ذخیره تغییرات</button>
+    </div>
+  </div>
+</div>
 
 <!-- Add Repo Modal -->
 <div class="modal-overlay" id="add-modal">
@@ -182,6 +234,56 @@ async function toggleRepo(id, checkbox) {
   } catch(e) {
     checkbox.checked = !checkbox.checked;
     alert('خطا در تغییر وضعیت');
+  }
+}
+
+async function openEdit(id) {
+  try {
+    const res = await fetch(`/api/repos/${id}`);
+    const r = await res.json();
+    document.getElementById('edit-id').value = r.id;
+    document.getElementById('edit-name').value = r.name;
+    document.getElementById('edit-type').value = r.type;
+    document.getElementById('edit-url').value = r.upstream_url || '';
+    document.getElementById('edit-desc').value = r.description || '';
+    document.getElementById('edit-priority').value = r.priority || 0;
+    onEditTypeChange(r.type);
+    document.getElementById('edit-modal').classList.add('open');
+  } catch(e) {
+    alert('خطا در بارگذاری اطلاعات');
+  }
+}
+function closeEdit() {
+  document.getElementById('edit-modal').classList.remove('open');
+}
+document.getElementById('edit-modal').addEventListener('click', function(e) {
+  if (e.target === this) closeEdit();
+});
+function onEditTypeChange(type) {
+  const urlInput = document.getElementById('edit-url');
+  urlInput.required = (type === 'proxy');
+}
+async function saveEdit() {
+  const id = document.getElementById('edit-id').value;
+  const name = document.getElementById('edit-name').value.trim();
+  const type = document.getElementById('edit-type').value;
+  const upstream_url = document.getElementById('edit-url').value.trim();
+  const description = document.getElementById('edit-desc').value.trim();
+  const priority = parseInt(document.getElementById('edit-priority').value) || 0;
+  if (!name || !type) { alert('نام و نوع الزامی است'); return; }
+  if (type === 'proxy' && !upstream_url) { alert('Upstream URL برای نوع proxy الزامی است'); return; }
+  try {
+    const res = await fetch(`/api/repos/${id}`, {
+      method: 'PUT',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({name, type, upstream_url, description, priority})
+    });
+    const d = await res.json();
+    if (d.error) { alert('خطا: ' + d.error); return; }
+    closeEdit();
+    location.reload();
+  } catch(e) {
+    alert('خطا در ذخیره: ' + e.message);
   }
 }
 

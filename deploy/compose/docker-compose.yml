@@ -57,6 +57,7 @@ services:
       LISTEN_ADDR: :8081
       MIGRATIONS_DIR: /migrations
       NGINX_CACHE_DIR: /app/nginx-cache
+      ATHENS_STORAGE_PATH: /var/lib/athens
       ADMIN_USER: ${ADMIN_USER:-admin}
       ADMIN_PASS: ${ADMIN_PASS:-admin123}
     volumes:
@@ -68,6 +69,11 @@ services:
       - type: bind
         source: ${DATA_ROOT:?set DATA_ROOT}/nginx-cache
         target: /app/nginx-cache
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DATA_ROOT:?set DATA_ROOT}/athens
+        target: /var/lib/athens
         bind:
           create_host_path: false
     networks:

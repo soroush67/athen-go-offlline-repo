@@ -596,16 +596,47 @@ func repoItemHandler(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"enabled": enabled})
 		return
 	}
-	if r.Method == http.MethodDelete {
+	switch r.Method {
+	case http.MethodGet:
+		repo, err := cat.GetRepo(id)
+		if err != nil {
+			w.WriteHeader(404)
+			json.NewEncoder(w).Encode(map[string]string{"error": "not found"})
+			return
+		}
+		json.NewEncoder(w).Encode(repo)
+	case http.MethodPut:
+		var req catalog.Repository
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(400)
+			json.NewEncoder(w).Encode(map[string]string{"error": "invalid json"})
+			return
+		}
+		if req.Name == "" || req.Type == "" {
+			w.WriteHeader(400)
+			json.NewEncoder(w).Encode(map[string]string{"error": "name and type required"})
+			return
+		}
+		if err := cat.UpdateRepo(id, req); err != nil {
+			w.WriteHeader(500)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		u := currentUser(r)
+		if u != nil {
+			authStore.LogActivity(nil, u.Username, "repo_update", req.Name, "type:"+req.Type, clientIP(r))
+		}
+		json.NewEncoder(w).Encode(map[string]string{"status": "updated"})
+	case http.MethodDelete:
 		if err := cat.DeleteRepo(id); err != nil {
 			w.WriteHeader(500)
 			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]string{"status": "deleted"})
-		return
+	default:
+		w.WriteHeader(405)
 	}
-	w.WriteHeader(405)
 }
 
 // ─── API: modules ─────────────────────────────────────────────────────────────
@@ -867,6 +898,7 @@ type PrefetchResult struct {
 	Error   string `json:"error,omitempty"`
 }
 
+// warmModule fetches a module via Athens (which uses its own GOPROXY).
 func warmModule(module, version string) PrefetchResult {
 	r := PrefetchResult{Module: module, Version: version}
 	base := fmt.Sprintf("%s/%s/@v/%s", athensURL, module, version)
@@ -889,6 +921,96 @@ func warmModule(module, version string) PrefetchResult {
 	return r
 }
 
+// warmModuleWithFallback tries each configured proxy repo in priority order,
+// writing files directly into Athens disk storage so they are permanently hosted.
+// Falls back to warmModule (Athens's own GOPROXY) if none of the proxies work.
+func warmModuleWithFallback(module, version string) PrefetchResult {
+	repos, err := cat.ListRepos()
+	if err != nil || len(repos) == 0 {
+		return warmModule(module, version)
+	}
+
+	storagePath := env("ATHENS_STORAGE_PATH", "/var/lib/athens")
+
+	for _, repo := range repos {
+		if !repo.Enabled || repo.Type != "proxy" || repo.UpstreamURL == "" {
+			continue
+		}
+		if err := downloadToStorage(module, version, repo.UpstreamURL, storagePath); err == nil {
+			log.Printf("module %s@%s fetched from proxy %s", module, version, repo.UpstreamURL)
+			return PrefetchResult{Module: module, Version: version, Status: "ok"}
+		}
+	}
+
+	// none of the configured proxy repos had it — fall back to Athens
+	return warmModule(module, version)
+}
+
+// downloadToStorage downloads .info, .mod, .zip from proxyURL and writes them
+// into the Athens disk storage directory structure.
+func downloadToStorage(module, version, proxyURL, storageRoot string) error {
+	// Athens disk storage: <root>/<module>/@v/<version>.{info,mod,zip}
+	// Module paths may contain capital letters escaped as !lowercase in Athens,
+	// but the GOPROXY protocol uses the actual module path.
+	modDir := filepath.Join(storageRoot, filepath.FromSlash(module), "@v")
+	if err := os.MkdirAll(modDir, 0755); err != nil {
+		return err
+	}
+
+	base := strings.TrimRight(proxyURL, "/") + "/" + module + "/@v/" + version
+	for _, ext := range []string{".info", ".mod", ".zip"} {
+		destPath := filepath.Join(modDir, version+ext)
+
+		// skip if already on disk
+		if _, err := os.Stat(destPath); err == nil {
+			continue
+		}
+
+		resp, err := http.Get(base + ext)
+		if err != nil {
+			return fmt.Errorf("GET %s%s: %w", base, ext, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == 404 {
+			resp.Body.Close()
+			return fmt.Errorf("not found: %s%s", base, ext)
+		}
+		if resp.StatusCode >= 400 {
+			resp.Body.Close()
+			return fmt.Errorf("HTTP %d: %s%s", resp.StatusCode, base, ext)
+		}
+
+		f, err := os.CreateTemp(modDir, "gorep-dl-*")
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(f, resp.Body)
+		f.Close()
+		resp.Body.Close()
+		if copyErr != nil {
+			os.Remove(f.Name())
+			return copyErr
+		}
+		if err := os.Rename(f.Name(), destPath); err != nil {
+			os.Remove(f.Name())
+			return err
+		}
+	}
+
+	// append to the version list file
+	listPath := filepath.Join(modDir, "list")
+	listData, _ := os.ReadFile(listPath)
+	if !strings.Contains(string(listData), version) {
+		f, err := os.OpenFile(listPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+		if err == nil {
+			fmt.Fprintln(f, version)
+			f.Close()
+		}
+	}
+
+	return nil
+}
+
 func prefetchHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(405)
@@ -903,7 +1025,7 @@ func prefetchHandler(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"error": "module and version required"})
 		return
 	}
-	res := warmModule(req.Module, req.Version)
+	res := warmModuleWithFallback(req.Module, req.Version)
 	if res.Status == "ok" {
 		cat.Upsert(req.Module, req.Version)
 	}
@@ -947,7 +1069,7 @@ func prefetchGomodHandler(w http.ResponseWriter, r *http.Request) {
 
 	var results []PrefetchResult
 	for _, req := range mf.Require {
-		res := warmModule(req.Mod.Path, req.Mod.Version)
+		res := warmModuleWithFallback(req.Mod.Path, req.Mod.Version)
 		if res.Status == "ok" {
 			cat.Upsert(req.Mod.Path, req.Mod.Version)
 		}
