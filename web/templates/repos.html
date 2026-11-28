@@ -83,8 +83,6 @@
     <div class="empty-desc">با کلیک روی دکمه «افزودن Repository» شروع کنید</div>
   </div>
 </div>
-{{end}}
-
 <!-- Edit Repo Modal -->
 <div class="modal-overlay" id="edit-modal">
   <div class="modal">
@@ -196,7 +194,7 @@ document.getElementById('add-modal').addEventListener('click', function(e) {
   if (e.target === this) closeModal();
 });
 document.addEventListener('keydown', function(e) {
-  if (e.key === 'Escape') closeModal();
+  if (e.key === 'Escape') { closeModal(); closeEdit(); }
 });
 
 function onTypeChange(type) {
