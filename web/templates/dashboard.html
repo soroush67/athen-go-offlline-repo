@@ -104,11 +104,26 @@
 </div>
 
 <div class="card">
-  <div class="card-header">
-    <span class="card-title">📋 آخرین ماژول‌های کش‌شده</span>
+  <div class="card-header" style="flex-wrap:wrap;gap:10px">
+    <span class="card-title">📋 جستجو و مشاهده ماژول‌های کش‌شده</span>
     <a href="/ui/modules" class="btn btn-ghost btn-sm">مشاهده همه</a>
   </div>
-  {{if .RecentMods}}
+
+  <!-- search bar -->
+  <div style="padding:12px 16px;border-bottom:1px solid var(--border)">
+    <div style="display:flex;gap:8px;align-items:center">
+      <div style="position:relative;flex:1">
+        <span style="position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--text-muted);pointer-events:none">🔍</span>
+        <input id="dash-search" type="text" class="form-input"
+               placeholder="جستجو در ماژول‌ها ...  مثال: redis, grpc, gin"
+               style="padding-left:36px;font-family:monospace"
+               oninput="dashSearch()" autocomplete="off"/>
+      </div>
+      <button id="dash-clear" class="btn btn-ghost btn-sm" onclick="dashClear()" style="display:none">✕</button>
+      <div id="dash-status" style="font-size:12px;color:var(--text-muted);min-width:50px;text-align:center"></div>
+    </div>
+  </div>
+
   <div class="table-wrap">
     <table>
       <thead>
@@ -118,24 +133,25 @@
           <th>Cached At</th>
         </tr>
       </thead>
-      <tbody>
+      <tbody id="dash-tbody">
+        {{if .RecentMods}}
         {{range .RecentMods}}
         <tr>
-          <td class="mono">{{.Path}}</td>
+          <td class="mono" style="font-size:12.5px">{{.Path}}</td>
           <td><span class="badge badge-proxy">{{.Version}}</span></td>
           <td class="text-secondary text-sm">{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
         </tr>
         {{end}}
+        {{else}}
+        <tr><td colspan="3" style="text-align:center;padding:32px;color:var(--text-muted)">📭 هنوز ماژولی کش نشده</td></tr>
+        {{end}}
       </tbody>
     </table>
   </div>
-  {{else}}
-  <div class="empty-state">
-    <div class="empty-icon">📭</div>
-    <div class="empty-title">هنوز ماژولی کش نشده</div>
-    <div class="empty-desc">با تنظیم GOPROXY=http://[host]:3000 ماژول‌ها دریافت می‌شوند</div>
+  <div id="dash-footer" style="padding:10px 16px;border-top:1px solid var(--border);font-size:12px;color:var(--text-muted);display:flex;justify-content:space-between;align-items:center">
+    <span id="dash-count"></span>
+    <span id="dash-more"></span>
   </div>
-  {{end}}
 </div>
 {{end}}
 
@@ -185,5 +201,82 @@ async function clearCache() {
 }
 
 loadCacheStats();
+
+// ── Dashboard search ──────────────────────────
+let dashTimer = null;
+
+function dashSearch() {
+  const q = document.getElementById('dash-search').value.trim();
+  document.getElementById('dash-clear').style.display = q ? '' : 'none';
+  clearTimeout(dashTimer);
+  if (!q) { dashLoadDefault(); return; }
+  dashTimer = setTimeout(() => dashFetch(q), 280);
+}
+
+function dashClear() {
+  document.getElementById('dash-search').value = '';
+  document.getElementById('dash-clear').style.display = 'none';
+  dashLoadDefault();
+  document.getElementById('dash-search').focus();
+}
+
+async function dashFetch(q) {
+  const st = document.getElementById('dash-status');
+  st.innerHTML = '<span style="display:inline-block;animation:spin .6s linear infinite">⟳</span>';
+  try {
+    const r = await fetch('/api/modules?q=' + encodeURIComponent(q) + '&page=1');
+    const d = await r.json();
+    dashRender(d.modules || [], d.total, q);
+  } finally { st.textContent = ''; }
+}
+
+function dashLoadDefault() {
+  fetch('/api/modules?page=1').then(r=>r.json()).then(d => dashRender(d.modules||[], d.total, ''));
+}
+
+function dashRender(mods, total, q) {
+  const tbody = document.getElementById('dash-tbody');
+  const count = document.getElementById('dash-count');
+  const more  = document.getElementById('dash-more');
+
+  if (!mods.length) {
+    tbody.innerHTML = `<tr><td colspan="3" style="text-align:center;padding:32px;color:var(--text-muted)">
+      ${q ? `🔍 نتیجه‌ای برای "<strong>${esc(q)}</strong>" پیدا نشد` : '📭 هنوز ماژولی کش نشده'}
+    </td></tr>`;
+    count.textContent = '';
+    more.innerHTML   = '';
+    return;
+  }
+
+  tbody.innerHTML = mods.map(m => {
+    const path = q ? highlight(esc(m.Path), q) : esc(m.Path);
+    const date = m.CreatedAt ? m.CreatedAt.substring(0,16).replace('T',' ') : '—';
+    return `<tr>
+      <td class="mono" style="font-size:12.5px">${path}</td>
+      <td><span class="badge badge-proxy">${esc(m.Version)}</span></td>
+      <td class="text-secondary text-sm">${date}</td>
+    </tr>`;
+  }).join('');
+
+  count.textContent = q ? `${total} نتیجه برای "${q}"` : `نمایش ${mods.length} مورد از ${total}`;
+  more.innerHTML = total > mods.length
+    ? `<a href="/ui/modules${q?'#search':''}" style="color:var(--accent);text-decoration:none;font-size:12px">${total - mods.length} مورد دیگر ←</a>`
+    : '';
+}
+
+function highlight(text, q) {
+  const re = new RegExp('('+q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','gi');
+  return text.replace(re,'<mark style="background:#fef08a;border-radius:2px;padding:0 1px">$1</mark>');
+}
+function esc(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+if (!document.getElementById('spin-style')) {
+  const s = document.createElement('style');
+  s.id = 'spin-style';
+  s.textContent = '@keyframes spin{to{transform:rotate(360deg)}}';
+  document.head.appendChild(s);
+}
 </script>
 {{end}}
