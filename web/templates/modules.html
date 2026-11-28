@@ -44,10 +44,11 @@
           <th>Module Path</th>
           <th>Version</th>
           <th>Cached At</th>
+          {{if .User}}{{if eq .User.Role "admin"}}<th></th>{{end}}{{end}}
         </tr>
       </thead>
       <tbody id="modules-tbody">
-        <tr><td colspan="4" class="empty-row">در حال بارگذاری...</td></tr>
+        <tr><td colspan="5" class="empty-row">در حال بارگذاری...</td></tr>
       </tbody>
     </table>
   </div>
@@ -76,6 +77,7 @@
 
 {{define "scripts"}}
 <script>
+const isAdmin = {{if .User}}{{if eq .User.Role "admin"}}true{{else}}false{{end}}{{else}}false{{end}};
 let timer = null;
 let currentPage = 1;
 let currentQ = '';
@@ -126,11 +128,15 @@ function render(d, q) {
     tbody.innerHTML = mods.map((m, i) => {
       const path = q ? highlight(esc(m.Path), q) : esc(m.Path);
       const date = m.CreatedAt ? m.CreatedAt.substring(0,16).replace('T',' ') : '—';
+      const delBtn = isAdmin
+        ? `<td><button class="btn btn-ghost btn-sm del-btn" onclick="deleteMod('${esc(m.Path)}','${esc(m.Version)}')" title="حذف از سامانه" style="color:var(--danger)">🗑</button></td>`
+        : '';
       return `<tr>
         <td class="text-secondary text-sm">${offset + i + 1}</td>
         <td class="mono" style="font-size:12.5px">${path}</td>
         <td><span class="badge badge-proxy">${esc(m.Version)}</span></td>
         <td class="text-secondary text-sm">${date}</td>
+        ${delBtn}
       </tr>`;
     }).join('');
   }
@@ -209,6 +215,14 @@ function onSearch() {
     currentPage = 1;
     load(q, 1);
   }, 280);
+}
+
+async function deleteMod(path, version) {
+  if (!confirm(`حذف "${path}@${version}" از سامانه؟\nاین عمل برگشت‌پذیر نیست.`)) return;
+  const r = await fetch(`/api/modules/delete?path=${encodeURIComponent(path)}&version=${encodeURIComponent(version)}`, {method:'DELETE'});
+  const d = await r.json();
+  if (d.error) { alert('خطا: ' + d.error); return; }
+  load(currentQ, currentPage);
 }
 
 function clearSearch() {

@@ -71,6 +71,11 @@ func (c *Catalog) List(limit, offset int) ([]Module, error) {
 	return mods, rows.Err()
 }
 
+func (c *Catalog) DeleteModule(path, version string) error {
+	_, err := c.db.Exec(`DELETE FROM modules WHERE path=$1 AND version=$2`, path, version)
+	return err
+}
+
 func (c *Catalog) Search(q string, limit, offset int) ([]Module, int, error) {
 	like := "%" + q + "%"
 	var total int

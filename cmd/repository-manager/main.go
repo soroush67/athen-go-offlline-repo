@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -27,6 +28,11 @@ var (
 	athensURL string
 )
 
+// ctxKey is used to pass user info via request context.
+type ctxKey string
+
+const ctxUser ctxKey = "user"
+
 func main() {
 	dbURL := env("DATABASE_URL", "postgres://postgres:changeme@postgres:5432/repository?sslmode=disable")
 	athensURL = env("ATHENS_URL", "http://athens:3000")
@@ -47,7 +53,6 @@ func main() {
 		log.Fatalf("ensure admin: %v", err)
 	}
 
-
 	go syncLoop()
 	go func() {
 		for range time.Tick(1 * time.Hour) {
@@ -60,15 +65,29 @@ func main() {
 	mux.HandleFunc("/ui/login", loginPage)
 	mux.HandleFunc("/ui/logout", logoutHandler)
 	mux.HandleFunc("/ui/", requireAuth(uiRouter))
+
+	// public
 	mux.HandleFunc("/api/health", healthHandler)
 	mux.HandleFunc("/api/login", apiLogin)
+
+	// session-or-token auth (read)
+	mux.HandleFunc("/api/modules", resolveUser(modulesAPIHandler))
+
+	// session auth (write / admin)
 	mux.HandleFunc("/api/logout", requireAuthAPI(apiLogout))
 	mux.HandleFunc("/api/repos", requireAuthAPI(reposHandler))
 	mux.HandleFunc("/api/repos/", requireAuthAPI(repoItemHandler))
-	mux.HandleFunc("/api/modules", requireAuthAPI(modulesAPIHandler))
+	mux.HandleFunc("/api/modules/delete", requireAuthAPI(requireRole("admin", moduleDeleteHandler)))
 	mux.HandleFunc("/api/cache", requireAuthAPI(cacheHandler))
 	mux.HandleFunc("/api/prefetch", requireAuthAPI(prefetchHandler))
 	mux.HandleFunc("/api/prefetch/gomod", requireAuthAPI(prefetchGomodHandler))
+
+	// user management (admin only)
+	mux.HandleFunc("/api/users", requireAuthAPI(requireRole("admin", usersHandler)))
+	mux.HandleFunc("/api/users/", requireAuthAPI(requireRole("admin", userItemHandler)))
+
+	// activity log
+	mux.HandleFunc("/api/activity", requireAuthAPI(activityHandler))
 
 	log.Printf("manager listening on %s", addr)
 	log.Fatal(http.ListenAndServe(addr, mux))
@@ -108,7 +127,7 @@ func runMigrations(db *sql.DB) error {
 	return nil
 }
 
-// ─── Auth middleware ────────────────────────────────────────────────────────
+// ─── Auth middleware ──────────────────────────────────────────────────────────
 
 func sessionFromRequest(r *http.Request) string {
 	c, err := r.Cookie("gorep_session")
@@ -118,10 +137,50 @@ func sessionFromRequest(r *http.Request) string {
 	return c.Value
 }
 
+// tokenFromRequest extracts Bearer token or basic-auth password.
+func tokenFromRequest(r *http.Request) string {
+	if hdr := r.Header.Get("Authorization"); hdr != "" {
+		if strings.HasPrefix(hdr, "Bearer ") {
+			return strings.TrimPrefix(hdr, "Bearer ")
+		}
+		if _, pass, ok := r.BasicAuth(); ok {
+			return pass
+		}
+	}
+	return ""
+}
+
+func clientIP(r *http.Request) string {
+	if ip := r.Header.Get("X-Forwarded-For"); ip != "" {
+		return strings.Split(ip, ",")[0]
+	}
+	return r.RemoteAddr
+}
+
+// resolveUser tries session, then API token; sets user in context if found.
+// Always calls next — handlers decide what to do with unauthenticated requests.
+func resolveUser(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var u *auth.User
+		if tok := sessionFromRequest(r); tok != "" {
+			if uid, err := authStore.Validate(tok); err == nil {
+				u, _ = authStore.GetUserByID(uid)
+			}
+		}
+		if u == nil {
+			if tok := tokenFromRequest(r); tok != "" {
+				u, _ = authStore.ValidateToken(tok)
+			}
+		}
+		ctx := context.WithValue(r.Context(), ctxUser, u)
+		next(w, r.WithContext(ctx))
+	}
+}
+
 func requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token := sessionFromRequest(r)
-		if _, err := authStore.Validate(token); err != nil {
+		tok := sessionFromRequest(r)
+		if _, err := authStore.Validate(tok); err != nil {
 			http.Redirect(w, r, "/ui/login?next="+r.URL.Path, http.StatusFound)
 			return
 		}
@@ -130,19 +189,37 @@ func requireAuth(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func requireAuthAPI(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		token := sessionFromRequest(r)
-		if _, err := authStore.Validate(token); err != nil {
+	return resolveUser(func(w http.ResponseWriter, r *http.Request) {
+		u, _ := r.Context().Value(ctxUser).(*auth.User)
+		if u == nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
 			json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized"})
 			return
 		}
 		next(w, r)
+	})
+}
+
+func requireRole(role string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		u, _ := r.Context().Value(ctxUser).(*auth.User)
+		if u == nil || u.Role != role {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			json.NewEncoder(w).Encode(map[string]string{"error": "forbidden: requires role " + role})
+			return
+		}
+		next(w, r)
 	}
 }
 
-// ─── Sync loop ───────────────────────────────────────────────────────────────
+func currentUser(r *http.Request) *auth.User {
+	u, _ := r.Context().Value(ctxUser).(*auth.User)
+	return u
+}
+
+// ─── Sync loop ────────────────────────────────────────────────────────────────
 
 type athensCatalogResponse struct {
 	Modules []struct {
@@ -189,7 +266,7 @@ func syncLoop() {
 	}
 }
 
-// ─── UI pages ────────────────────────────────────────────────────────────────
+// ─── UI pages ─────────────────────────────────────────────────────────────────
 
 func loginPage(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
@@ -197,16 +274,20 @@ func loginPage(w http.ResponseWriter, r *http.Request) {
 		password := r.FormValue("password")
 		token, err := authStore.Login(username, password)
 		if err != nil {
-			renderTemplate(w, "login.html", map[string]any{"Error": "نام کاربری یا رمز اشتباه است"})
+			msg := "نام کاربری یا رمز اشتباه است"
+			if err == auth.ErrDisabled {
+				msg = "این حساب کاربری غیرفعال شده است"
+			}
+			authStore.LogActivity(nil, username, "login_fail", "", msg, clientIP(r))
+			renderTemplate(w, "login.html", map[string]any{"Error": msg})
 			return
 		}
+		u, _ := authStore.GetUserByID(0) // just for log
+		_ = u
+		authStore.LogActivity(nil, username, "login", "", "success", clientIP(r))
 		http.SetCookie(w, &http.Cookie{
-			Name:     "gorep_session",
-			Value:    token,
-			Path:     "/",
-			HttpOnly: true,
-			SameSite: http.SameSiteStrictMode,
-			MaxAge:   86400,
+			Name: "gorep_session", Value: token, Path: "/",
+			HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 86400,
 		})
 		next := r.URL.Query().Get("next")
 		if next == "" {
@@ -225,26 +306,39 @@ func logoutHandler(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/ui/login", http.StatusFound)
 }
 
+type baseData struct {
+	ActivePage string
+	User       *auth.User
+}
+
 func uiRouter(w http.ResponseWriter, r *http.Request) {
+	// resolve user for UI context
+	tok := sessionFromRequest(r)
+	uid, _ := authStore.Validate(tok)
+	u, _ := authStore.GetUserByID(uid)
+	base := baseData{User: u}
+
 	switch {
 	case r.URL.Path == "/ui/" || r.URL.Path == "/ui/dashboard":
-		dashboardPage(w, r)
+		dashboardPage(w, r, base)
 	case r.URL.Path == "/ui/repos":
-		reposPage(w, r)
+		reposPage(w, r, base)
 	case r.URL.Path == "/ui/modules":
-		modulesPage(w, r)
+		modulesPage(w, r, base)
 	case r.URL.Path == "/ui/prefetch":
-		prefetchPage(w, r)
+		renderTemplate(w, "prefetch.html", base)
 	case r.URL.Path == "/ui/guide":
-		renderTemplate(w, "guide.html", baseData{ActivePage: "guide"})
+		renderTemplate(w, "guide.html", baseData{ActivePage: "guide", User: u})
+	case r.URL.Path == "/ui/users":
+		usersPage(w, r, base)
+	case r.URL.Path == "/ui/activity":
+		activityPage(w, r, base)
 	default:
 		http.NotFound(w, r)
 	}
 }
 
-type baseData struct {
-	ActivePage string
-}
+// ─── Dashboard ────────────────────────────────────────────────────────────────
 
 type dashboardPageData struct {
 	baseData
@@ -257,12 +351,9 @@ type dashboardPageData struct {
 	RecentMods []catalog.Module
 }
 
-func dashboardPage(w http.ResponseWriter, r *http.Request) {
-	d := dashboardPageData{
-		baseData: baseData{ActivePage: "dashboard"},
-		DBOK:     true,
-		ProxyURL: "http://" + r.Host,
-	}
+func dashboardPage(w http.ResponseWriter, r *http.Request, base baseData) {
+	base.ActivePage = "dashboard"
+	d := dashboardPageData{baseData: base, DBOK: true, ProxyURL: "http://" + r.Host}
 
 	resp, err := http.Get(athensURL + "/healthz")
 	d.AthensOK = err == nil && resp != nil && resp.StatusCode == 200
@@ -280,6 +371,8 @@ func dashboardPage(w http.ResponseWriter, r *http.Request) {
 	renderTemplate(w, "dashboard.html", d)
 }
 
+// ─── Repos page ───────────────────────────────────────────────────────────────
+
 type reposPageData struct {
 	baseData
 	Repos []catalog.Repository
@@ -287,7 +380,8 @@ type reposPageData struct {
 	Flash string
 }
 
-func reposPage(w http.ResponseWriter, r *http.Request) {
+func reposPage(w http.ResponseWriter, r *http.Request, base baseData) {
+	base.ActivePage = "repos"
 	if r.Method == http.MethodPost {
 		name := strings.TrimSpace(r.FormValue("name"))
 		repoType := r.FormValue("type")
@@ -296,25 +390,16 @@ func reposPage(w http.ResponseWriter, r *http.Request) {
 
 		if name == "" || repoType == "" {
 			repos, _ := cat.ListRepos()
-			renderTemplate(w, "repos.html", reposPageData{
-				baseData: baseData{ActivePage: "repos"},
-				Repos:    repos,
-				Error:    "نام و نوع repository الزامی است",
-			})
+			renderTemplate(w, "repos.html", reposPageData{baseData: base, Repos: repos, Error: "نام و نوع repository الزامی است"})
 			return
 		}
 
 		_, err := cat.CreateRepo(catalog.Repository{
-			Name: name, Type: repoType,
-			UpstreamURL: upstreamURL, Description: description, Enabled: true,
+			Name: name, Type: repoType, UpstreamURL: upstreamURL, Description: description, Enabled: true,
 		})
 		if err != nil {
 			repos, _ := cat.ListRepos()
-			renderTemplate(w, "repos.html", reposPageData{
-				baseData: baseData{ActivePage: "repos"},
-				Repos:    repos,
-				Error:    "خطا: " + err.Error(),
-			})
+			renderTemplate(w, "repos.html", reposPageData{baseData: base, Repos: repos, Error: "خطا: " + err.Error()})
 			return
 		}
 		http.Redirect(w, r, "/ui/repos?ok=1", http.StatusFound)
@@ -326,12 +411,10 @@ func reposPage(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("ok") == "1" {
 		flash = "Repository با موفقیت اضافه شد"
 	}
-	renderTemplate(w, "repos.html", reposPageData{
-		baseData: baseData{ActivePage: "repos"},
-		Repos:    repos,
-		Flash:    flash,
-	})
+	renderTemplate(w, "repos.html", reposPageData{baseData: base, Repos: repos, Flash: flash})
 }
+
+// ─── Modules page ─────────────────────────────────────────────────────────────
 
 type modulesPageData struct {
 	baseData
@@ -342,33 +425,75 @@ type modulesPageData struct {
 	NextPage int
 	HasPrev  bool
 	HasNext  bool
-	Search   string
 }
 
-func modulesPage(w http.ResponseWriter, r *http.Request) {
+func modulesPage(w http.ResponseWriter, r *http.Request, base baseData) {
+	base.ActivePage = "modules"
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	if page < 1 {
 		page = 1
 	}
 	const pageSize = 50
 	offset := (page - 1) * pageSize
-
-	mods, err := cat.List(pageSize, offset)
-	if err != nil {
-		http.Error(w, "DB error", 500)
-		return
-	}
+	mods, _ := cat.List(pageSize, offset)
 	total, _ := cat.Count()
-
 	renderTemplate(w, "modules.html", modulesPageData{
-		baseData: baseData{ActivePage: "modules"},
-		Modules:  mods, Total: total, Page: page,
+		baseData: base, Modules: mods, Total: total, Page: page,
 		PrevPage: page - 1, NextPage: page + 1,
 		HasPrev: page > 1, HasNext: offset+pageSize < total,
 	})
 }
 
-// ─── API handlers ─────────────────────────────────────────────────────────────
+// ─── Users page ───────────────────────────────────────────────────────────────
+
+type usersPageData struct {
+	baseData
+	Users []auth.User
+	Flash string
+	Error string
+}
+
+func usersPage(w http.ResponseWriter, r *http.Request, base baseData) {
+	base.ActivePage = "users"
+	if base.User == nil || base.User.Role != "admin" {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	users, _ := authStore.ListUsers()
+	flash := r.URL.Query().Get("flash")
+	renderTemplate(w, "users.html", usersPageData{baseData: base, Users: users, Flash: flash})
+}
+
+// ─── Activity page ────────────────────────────────────────────────────────────
+
+type activityPageData struct {
+	baseData
+	Entries []auth.ActivityEntry
+	Total   int
+	Page    int
+	HasNext bool
+	HasPrev bool
+}
+
+func activityPage(w http.ResponseWriter, r *http.Request, base baseData) {
+	base.ActivePage = "activity"
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	const perPage = 50
+	entries, total, _ := authStore.ListActivity(perPage, (page-1)*perPage)
+	renderTemplate(w, "activity.html", activityPageData{
+		baseData: base,
+		Entries:  entries,
+		Total:    total,
+		Page:     page,
+		HasNext:  page*perPage < total,
+		HasPrev:  page > 1,
+	})
+}
+
+// ─── API: health & auth ───────────────────────────────────────────────────────
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
 	athensStatus := "ok"
@@ -392,15 +517,16 @@ func apiLogin(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	io.LimitReader(r.Body, 4096)
-	json.NewDecoder(r.Body).Decode(&req)
+	json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
 
 	token, err := authStore.Login(req.Username, req.Password)
 	if err != nil {
+		authStore.LogActivity(nil, req.Username, "login_fail", "", err.Error(), clientIP(r))
 		w.WriteHeader(http.StatusUnauthorized)
 		json.NewEncoder(w).Encode(map[string]string{"error": "invalid credentials"})
 		return
 	}
+	authStore.LogActivity(nil, req.Username, "login", "", "api", clientIP(r))
 	http.SetCookie(w, &http.Cookie{Name: "gorep_session", Value: token, Path: "/", HttpOnly: true, MaxAge: 86400})
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
@@ -412,6 +538,8 @@ func apiLogout(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: "gorep_session", Value: "", MaxAge: -1, Path: "/"})
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
+
+// ─── API: repos ───────────────────────────────────────────────────────────────
 
 func reposHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -447,9 +575,7 @@ func reposHandler(w http.ResponseWriter, r *http.Request) {
 
 func repoItemHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	// /api/repos/123  or  /api/repos/123/toggle
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	// parts: ["api","repos","123"] or ["api","repos","123","toggle"]
 	if len(parts) < 3 {
 		w.WriteHeader(400)
 		return
@@ -460,7 +586,6 @@ func repoItemHandler(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"error": "invalid id"})
 		return
 	}
-
 	if len(parts) == 4 && parts[3] == "toggle" && r.Method == http.MethodPut {
 		enabled, err := cat.ToggleRepo(id)
 		if err != nil {
@@ -471,7 +596,6 @@ func repoItemHandler(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"enabled": enabled})
 		return
 	}
-
 	if r.Method == http.MethodDelete {
 		if err := cat.DeleteRepo(id); err != nil {
 			w.WriteHeader(500)
@@ -481,9 +605,10 @@ func repoItemHandler(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"status": "deleted"})
 		return
 	}
-
 	w.WriteHeader(405)
 }
+
+// ─── API: modules ─────────────────────────────────────────────────────────────
 
 func modulesAPIHandler(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
@@ -518,12 +643,227 @@ func modulesAPIHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func moduleDeleteHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		w.WriteHeader(405)
+		return
+	}
+	modPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	version := strings.TrimSpace(r.URL.Query().Get("version"))
+	if modPath == "" || version == "" {
+		w.WriteHeader(400)
+		json.NewEncoder(w).Encode(map[string]string{"error": "path and version required"})
+		return
+	}
+
+	u := currentUser(r)
+	username := "unknown"
+	if u != nil {
+		username = u.Username
+	}
+
+	// delete from Athens storage on disk
+	athensStoragePath := env("ATHENS_STORAGE_PATH", "/app/storage")
+	modDir := filepath.Join(athensStoragePath, modPath, version)
+	diskErr := os.RemoveAll(modDir)
+
+	// delete from DB
+	dbErr := cat.DeleteModule(modPath, version)
+
+	w.Header().Set("Content-Type", "application/json")
+	if diskErr != nil || dbErr != nil {
+		authStore.LogActivity(nil, username, "module_delete_fail", modPath+"@"+version,
+			fmt.Sprintf("disk:%v db:%v", diskErr, dbErr), clientIP(r))
+		w.WriteHeader(500)
+		json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf("disk: %v, db: %v", diskErr, dbErr)})
+		return
+	}
+	authStore.LogActivity(nil, username, "module_delete", modPath+"@"+version, "success", clientIP(r))
+	log.Printf("module deleted by %s: %s@%s", username, modPath, version)
+	json.NewEncoder(w).Encode(map[string]string{"status": "deleted"})
+}
+
+// ─── API: users ───────────────────────────────────────────────────────────────
+
+func usersHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	u := currentUser(r)
+
+	switch r.Method {
+	case http.MethodGet:
+		users, err := authStore.ListUsers()
+		if err != nil {
+			w.WriteHeader(500)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"users": users})
+
+	case http.MethodPost:
+		var req struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+			Role     string `json:"role"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Username == "" || req.Password == "" {
+			w.WriteHeader(400)
+			json.NewEncoder(w).Encode(map[string]string{"error": "username, password required"})
+			return
+		}
+		if req.Role == "" {
+			req.Role = "readonly"
+		}
+		created, err := authStore.CreateUser(req.Username, req.Password, req.Role)
+		if err != nil {
+			w.WriteHeader(500)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		authStore.LogActivity(nil, u.Username, "user_create", req.Username, "role:"+req.Role, clientIP(r))
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(created)
+
+	default:
+		w.WriteHeader(405)
+	}
+}
+
+func userItemHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	u := currentUser(r)
+
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	// /api/users/123  or  /api/users/123/toggle  or  /api/users/123/token
+	if len(parts) < 3 {
+		w.WriteHeader(400)
+		return
+	}
+	id, err := strconv.Atoi(parts[2])
+	if err != nil {
+		w.WriteHeader(400)
+		json.NewEncoder(w).Encode(map[string]string{"error": "invalid id"})
+		return
+	}
+
+	action := ""
+	if len(parts) >= 4 {
+		action = parts[3]
+	}
+
+	switch {
+	case action == "toggle" && r.Method == http.MethodPut:
+		enabled, err := authStore.ToggleUser(id)
+		if err != nil {
+			w.WriteHeader(500)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		state := "enabled"
+		if !enabled {
+			state = "disabled"
+		}
+		authStore.LogActivity(nil, u.Username, "user_toggle", strconv.Itoa(id), state, clientIP(r))
+		json.NewEncoder(w).Encode(map[string]any{"enabled": enabled})
+
+	case action == "token" && r.Method == http.MethodPost:
+		token, err := authStore.RegenerateToken(id)
+		if err != nil {
+			w.WriteHeader(500)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		authStore.LogActivity(nil, u.Username, "token_regen", strconv.Itoa(id), "", clientIP(r))
+		json.NewEncoder(w).Encode(map[string]string{"api_token": token})
+
+	case action == "" && r.Method == http.MethodPut:
+		var req struct {
+			Role     string `json:"role"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(400)
+			json.NewEncoder(w).Encode(map[string]string{"error": "invalid json"})
+			return
+		}
+		if err := authStore.UpdateUser(id, req.Role, req.Password); err != nil {
+			w.WriteHeader(500)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		authStore.LogActivity(nil, u.Username, "user_update", strconv.Itoa(id), "role:"+req.Role, clientIP(r))
+		json.NewEncoder(w).Encode(map[string]string{"status": "updated"})
+
+	case action == "" && r.Method == http.MethodDelete:
+		if err := authStore.DeleteUser(id); err != nil {
+			w.WriteHeader(500)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		authStore.LogActivity(nil, u.Username, "user_delete", strconv.Itoa(id), "", clientIP(r))
+		json.NewEncoder(w).Encode(map[string]string{"status": "deleted"})
+
+	default:
+		w.WriteHeader(405)
+	}
+}
+
+// ─── API: activity log ────────────────────────────────────────────────────────
+
+func activityHandler(w http.ResponseWriter, r *http.Request) {
+	page := 1
+	if p, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && p > 0 {
+		page = p
+	}
+	const perPage = 50
+	entries, total, err := authStore.ListActivity(perPage, (page-1)*perPage)
+	if err != nil {
+		w.WriteHeader(500)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"total": total, "page": page, "entries": entries})
+}
+
+// ─── Cache handler ────────────────────────────────────────────────────────────
+
+func cacheHandler(w http.ResponseWriter, r *http.Request) {
+	cacheDir := env("NGINX_CACHE_DIR", "/app/nginx-cache")
+	w.Header().Set("Content-Type", "application/json")
+
+	switch r.Method {
+	case http.MethodGet:
+		size, files := dirStats(cacheDir)
+		json.NewEncoder(w).Encode(map[string]any{
+			"size_bytes": size, "size_human": humanBytes(size), "files": files,
+		})
+	case http.MethodDelete:
+		entries, err := os.ReadDir(cacheDir)
+		if err != nil {
+			w.WriteHeader(500)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		for _, e := range entries {
+			os.RemoveAll(filepath.Join(cacheDir, e.Name()))
+		}
+		u := currentUser(r)
+		if u != nil {
+			authStore.LogActivity(nil, u.Username, "cache_clear", "", "", clientIP(r))
+		}
+		log.Printf("nginx cache cleared")
+		json.NewEncoder(w).Encode(map[string]string{"status": "cleared"})
+	default:
+		w.WriteHeader(405)
+	}
+}
+
 // ─── Prefetch ─────────────────────────────────────────────────────────────────
 
 type PrefetchResult struct {
 	Module  string `json:"module"`
 	Version string `json:"version"`
-	Status  string `json:"status"` // "ok" | "error"
+	Status  string `json:"status"`
 	Error   string `json:"error,omitempty"`
 }
 
@@ -567,6 +907,12 @@ func prefetchHandler(w http.ResponseWriter, r *http.Request) {
 	if res.Status == "ok" {
 		cat.Upsert(req.Module, req.Version)
 	}
+	u := currentUser(r)
+	uname := "unknown"
+	if u != nil {
+		uname = u.Username
+	}
+	authStore.LogActivity(nil, uname, "prefetch", req.Module+"@"+req.Version, res.Status, clientIP(r))
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(res)
 }
@@ -576,7 +922,7 @@ func prefetchGomodHandler(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(405)
 		return
 	}
-	r.ParseMultipartForm(8 << 20) // 8 MB max
+	r.ParseMultipartForm(8 << 20)
 	file, _, err := r.FormFile("gomod")
 	if err != nil {
 		w.WriteHeader(400)
@@ -601,9 +947,6 @@ func prefetchGomodHandler(w http.ResponseWriter, r *http.Request) {
 
 	var results []PrefetchResult
 	for _, req := range mf.Require {
-		if req.Indirect {
-			// fetch indirect too — user can filter in UI
-		}
 		res := warmModule(req.Mod.Path, req.Mod.Version)
 		if res.Status == "ok" {
 			cat.Upsert(req.Mod.Path, req.Mod.Version)
@@ -620,54 +963,22 @@ func prefetchGomodHandler(w http.ResponseWriter, r *http.Request) {
 		toolchain = mf.Toolchain.Name
 	}
 
+	u := currentUser(r)
+	uname := "unknown"
+	if u != nil {
+		uname = u.Username
+	}
+	authStore.LogActivity(nil, uname, "prefetch_gomod", mf.Module.Mod.Path,
+		fmt.Sprintf("%d packages", len(results)), clientIP(r))
+
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
-		"go_version": goVersion,
-		"toolchain":  toolchain,
-		"module":     mf.Module.Mod.Path,
-		"total":      len(results),
-		"results":    results,
+		"go_version": goVersion, "toolchain": toolchain,
+		"module": mf.Module.Mod.Path, "total": len(results), "results": results,
 	})
 }
 
-func prefetchPage(w http.ResponseWriter, r *http.Request) {
-	renderTemplate(w, "prefetch.html", baseData{ActivePage: "prefetch"})
-}
-
-var tmplFuncs = template.FuncMap{"lower": strings.ToLower}
-
-// ─── Cache handler ────────────────────────────────────────────────────────────
-
-func cacheHandler(w http.ResponseWriter, r *http.Request) {
-	cacheDir := env("NGINX_CACHE_DIR", "/app/nginx-cache")
-	w.Header().Set("Content-Type", "application/json")
-
-	switch r.Method {
-	case http.MethodGet:
-		size, files := dirStats(cacheDir)
-		json.NewEncoder(w).Encode(map[string]any{
-			"size_bytes": size,
-			"size_human": humanBytes(size),
-			"files":      files,
-		})
-
-	case http.MethodDelete:
-		entries, err := os.ReadDir(cacheDir)
-		if err != nil {
-			w.WriteHeader(500)
-			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
-			return
-		}
-		for _, e := range entries {
-			os.RemoveAll(filepath.Join(cacheDir, e.Name()))
-		}
-		log.Printf("nginx cache cleared by admin")
-		json.NewEncoder(w).Encode(map[string]string{"status": "cleared"})
-
-	default:
-		w.WriteHeader(405)
-	}
-}
+// ─── Helpers ──────────────────────────────────────────────────────────────────
 
 func dirStats(dir string) (int64, int64) {
 	var size, files int64
@@ -693,6 +1004,11 @@ func humanBytes(b int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %cB", float64(b)/float64(div), "KMGTPE"[exp])
+}
+
+var tmplFuncs = template.FuncMap{
+	"lower": strings.ToLower,
+	"add":   func(a, b int) int { return a + b },
 }
 
 func renderTemplate(w http.ResponseWriter, name string, data any) {

@@ -1,0 +1,285 @@
+{{template "base" .}}
+{{define "title"}}User Management — GoRepo{{end}}
+{{define "pagetitle"}}User Management{{end}}
+
+{{define "content"}}
+<div class="page-header">
+  <div>
+    <div class="page-title">👥 مدیریت کاربران</div>
+    <div class="page-subtitle">ایجاد، ویرایش، فعال/غیرفعال کردن و مدیریت API token</div>
+  </div>
+  <button class="btn btn-primary" onclick="openModal()">+ کاربر جدید</button>
+</div>
+
+{{if .Flash}}<div class="alert alert-success" style="margin-bottom:16px"><span>✓</span><span>{{.Flash}}</span></div>{{end}}
+
+<!-- Role legend -->
+<div style="display:flex;gap:10px;margin-bottom:16px;flex-wrap:wrap">
+  <div class="role-badge role-admin">admin — دسترسی کامل + مدیریت کاربران</div>
+  <div class="role-badge role-push">push — می‌تواند ماژول push کند</div>
+  <div class="role-badge role-readonly">readonly — فقط خواندن</div>
+</div>
+
+<div class="card">
+  <div class="table-wrap">
+    <table id="users-table">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Username</th>
+          <th>Role</th>
+          <th>وضعیت</th>
+          <th>API Token</th>
+          <th>ساخته شده</th>
+          <th>عملیات</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Users}}
+        <tr id="user-row-{{.ID}}" class="{{if not .Enabled}}row-disabled{{end}}">
+          <td class="text-secondary text-sm">{{.ID}}</td>
+          <td style="font-weight:600">{{.Username}}</td>
+          <td>
+            <span class="role-pill role-{{.Role}}">{{.Role}}</span>
+          </td>
+          <td>
+            {{if .Enabled}}
+            <span class="stat-badge ok"><span class="dot dot-green"></span>فعال</span>
+            {{else}}
+            <span class="stat-badge error"><span class="dot dot-red"></span>غیرفعال</span>
+            {{end}}
+          </td>
+          <td>
+            {{if .APIToken}}
+            <div style="display:flex;align-items:center;gap:6px">
+              <code class="token-preview" id="tok-{{.ID}}">{{slice .APIToken 0 12}}...</code>
+              <button class="btn btn-ghost btn-sm" onclick="showToken({{.ID}},'{{.APIToken}}')" title="نمایش">👁</button>
+              <button class="btn btn-ghost btn-sm" onclick="regenToken({{.ID}})" title="تولید مجدد">🔄</button>
+            </div>
+            {{else}}
+            <button class="btn btn-ghost btn-sm" onclick="regenToken({{.ID}})">تولید token</button>
+            {{end}}
+          </td>
+          <td class="text-secondary text-sm">{{.CreatedAt.Format "2006-01-02"}}</td>
+          <td>
+            <div style="display:flex;gap:4px">
+              <button class="btn btn-ghost btn-sm" onclick="editUser({{.ID}},'{{.Username}}','{{.Role}}')" title="ویرایش">✏️</button>
+              <button class="btn btn-ghost btn-sm" id="toggle-{{.ID}}" onclick="toggleUser({{.ID}})" title="{{if .Enabled}}غیرفعال{{else}}فعال{{end}} کردن">
+                {{if .Enabled}}🔴{{else}}🟢{{end}}
+              </button>
+              {{if ne .Username "admin"}}
+              <button class="btn btn-ghost btn-sm" onclick="deleteUser({{.ID}},'{{.Username}}')" title="حذف">🗑</button>
+              {{end}}
+            </div>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Create / Edit modal -->
+<div id="modal-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:100;display:none;align-items:center;justify-content:center">
+  <div class="modal-box">
+    <div class="modal-header">
+      <span id="modal-title">کاربر جدید</span>
+      <button onclick="closeModal()" style="background:none;border:none;font-size:18px;cursor:pointer;color:var(--text-secondary)">✕</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="edit-id" value="">
+      <div class="form-group">
+        <label class="form-label">نام کاربری</label>
+        <input class="form-input" id="inp-username" type="text" placeholder="username" autocomplete="off"/>
+      </div>
+      <div class="form-group">
+        <label class="form-label">رمز عبور <span id="pass-hint" style="font-size:11px;color:var(--text-muted)">(الزامی برای کاربر جدید)</span></label>
+        <input class="form-input" id="inp-password" type="password" placeholder="••••••••" autocomplete="new-password"/>
+      </div>
+      <div class="form-group">
+        <label class="form-label">نقش</label>
+        <select class="form-input" id="inp-role">
+          <option value="readonly">readonly — فقط خواندن</option>
+          <option value="push">push — می‌تواند ماژول push کند</option>
+          <option value="admin">admin — دسترسی کامل</option>
+        </select>
+      </div>
+      <div id="modal-error" class="alert alert-error" style="display:none"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost" onclick="closeModal()">انصراف</button>
+      <button class="btn btn-primary" id="modal-save" onclick="saveUser()">ذخیره</button>
+    </div>
+  </div>
+</div>
+
+<!-- Token modal -->
+<div id="token-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:101;align-items:center;justify-content:center">
+  <div class="modal-box" style="max-width:520px">
+    <div class="modal-header">
+      <span>API Token</span>
+      <button onclick="closeTokenModal()" style="background:none;border:none;font-size:18px;cursor:pointer;color:var(--text-secondary)">✕</button>
+    </div>
+    <div class="modal-body">
+      <p class="text-secondary text-sm" style="margin-bottom:12px">این token را در جای امن نگه دارید. با رفرش صفحه مخفی می‌شود.</p>
+      <div class="cb" style="border-radius:8px;overflow:hidden;background:#1e293b;display:flex">
+        <code id="full-token" style="flex:1;padding:12px 14px;font-family:monospace;font-size:12px;color:#e2e8f0;word-break:break-all;white-space:pre-wrap"></code>
+        <button onclick="copyToken()" style="padding:0 14px;background:rgba(255,255,255,.07);border:none;border-left:1px solid rgba(255,255,255,.1);color:#94a3b8;cursor:pointer;min-width:60px">Copy</button>
+      </div>
+      <p class="text-secondary text-sm" style="margin-top:12px">برای استفاده در script:</p>
+      <div style="background:#1e293b;border-radius:8px;padding:10px 14px">
+        <code style="font-size:11.5px;color:#e2e8f0" id="token-usage-example">GOREP_PASS=TOKEN ./gorep-sync.sh go.mod</code>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-primary" onclick="closeTokenModal()">بستن</button>
+    </div>
+  </div>
+</div>
+
+<style>
+.role-badge { font-size:11.5px; padding:4px 10px; border-radius:20px; font-weight:500; }
+.role-pill  { display:inline-block; padding:2px 10px; border-radius:20px; font-size:11.5px; font-weight:600; }
+.role-admin, .role-pill.role-admin { background:#fce7f3; color:#9d174d; }
+.role-push,  .role-pill.role-push  { background:#ede9fe; color:#5b21b6; }
+.role-readonly, .role-pill.role-readonly { background:#f1f5f9; color:#475569; }
+.row-disabled td { opacity: .5; }
+.token-preview { font-size:11px; background:#f1f5f9; padding:2px 6px; border-radius:4px; letter-spacing:.05em; }
+.modal-box { background:#fff; border-radius:12px; width:460px; max-width:95vw; box-shadow:0 20px 60px rgba(0,0,0,.2); }
+.modal-header { display:flex; justify-content:space-between; align-items:center; padding:18px 20px; border-bottom:1px solid var(--border); font-weight:700; font-size:15px; }
+.modal-body   { padding:20px; }
+.modal-footer { display:flex; justify-content:flex-end; gap:8px; padding:14px 20px; border-top:1px solid var(--border); }
+</style>
+{{end}}
+
+{{define "scripts"}}
+<script>
+function openModal(id, username, role) {
+  document.getElementById('modal-overlay').style.display = 'flex';
+}
+function closeModal() {
+  document.getElementById('modal-overlay').style.display = 'none';
+  document.getElementById('edit-id').value = '';
+  document.getElementById('inp-username').value = '';
+  document.getElementById('inp-password').value = '';
+  document.getElementById('inp-role').value = 'readonly';
+  document.getElementById('modal-error').style.display = 'none';
+  document.getElementById('inp-username').disabled = false;
+  document.getElementById('pass-hint').textContent = '(الزامی برای کاربر جدید)';
+  document.getElementById('modal-title').textContent = 'کاربر جدید';
+}
+
+function editUser(id, username, role) {
+  document.getElementById('edit-id').value = id;
+  document.getElementById('inp-username').value = username;
+  document.getElementById('inp-username').disabled = true;
+  document.getElementById('inp-role').value = role;
+  document.getElementById('pass-hint').textContent = '(خالی = بدون تغییر)';
+  document.getElementById('modal-title').textContent = 'ویرایش کاربر: ' + username;
+  document.getElementById('modal-overlay').style.display = 'flex';
+}
+
+async function saveUser() {
+  const id  = document.getElementById('edit-id').value;
+  const username = document.getElementById('inp-username').value.trim();
+  const password = document.getElementById('inp-password').value;
+  const role     = document.getElementById('inp-role').value;
+  const errEl    = document.getElementById('modal-error');
+  errEl.style.display = 'none';
+
+  if (!id && (!username || !password)) {
+    errEl.textContent = 'نام کاربری و رمز الزامی است';
+    errEl.style.display = 'flex';
+    return;
+  }
+
+  const btn = document.getElementById('modal-save');
+  btn.disabled = true;
+
+  try {
+    let r;
+    if (id) {
+      r = await fetch('/api/users/' + id, {
+        method: 'PUT',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({role, password: password || undefined})
+      });
+    } else {
+      r = await fetch('/api/users', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({username, password, role})
+      });
+    }
+    const d = await r.json();
+    if (d.error) { errEl.textContent = d.error; errEl.style.display='flex'; return; }
+    closeModal();
+    location.reload();
+  } catch(e) {
+    errEl.textContent = e.message; errEl.style.display='flex';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function toggleUser(id) {
+  const r = await fetch('/api/users/'+id+'/toggle', {method:'PUT'});
+  const d = await r.json();
+  if (d.error) { alert(d.error); return; }
+  const row = document.getElementById('user-row-'+id);
+  const btn = document.getElementById('toggle-'+id);
+  if (d.enabled) {
+    row.classList.remove('row-disabled');
+    btn.textContent = '🔴';
+    btn.title = 'غیرفعال کردن';
+    row.querySelector('.stat-badge').outerHTML =
+      '<span class="stat-badge ok"><span class="dot dot-green"></span>فعال</span>';
+  } else {
+    row.classList.add('row-disabled');
+    btn.textContent = '🟢';
+    btn.title = 'فعال کردن';
+    row.querySelector('.stat-badge').outerHTML =
+      '<span class="stat-badge error"><span class="dot dot-red"></span>غیرفعال</span>';
+  }
+}
+
+async function deleteUser(id, username) {
+  if (!confirm('حذف کاربر "' + username + '"؟ این عمل برگشت‌پذیر نیست.')) return;
+  const r = await fetch('/api/users/'+id, {method:'DELETE'});
+  const d = await r.json();
+  if (d.error) { alert(d.error); return; }
+  document.getElementById('user-row-'+id).remove();
+}
+
+async function regenToken(id) {
+  if (!confirm('تولید مجدد API token؟ token قدیمی دیگر کار نخواهد کرد.')) return;
+  const r = await fetch('/api/users/'+id+'/token', {method:'POST'});
+  const d = await r.json();
+  if (d.error) { alert(d.error); return; }
+  showToken(id, d.api_token);
+  // update preview in table
+  const prev = document.getElementById('tok-'+id);
+  if (prev) prev.textContent = d.api_token.substring(0,12) + '...';
+}
+
+function showToken(id, token) {
+  document.getElementById('full-token').textContent = token;
+  document.getElementById('token-usage-example').textContent =
+    'GOREP_PASS=' + token.substring(0,8) + '... ./gorep-sync.sh go.mod';
+  document.getElementById('token-modal').style.display = 'flex';
+}
+
+function closeTokenModal() {
+  document.getElementById('token-modal').style.display = 'none';
+}
+
+function copyToken() {
+  const t = document.getElementById('full-token').textContent;
+  navigator.clipboard.writeText(t).then(() => {
+    const btn = document.querySelector('#token-modal button[onclick="copyToken()"]');
+    btn.textContent = '✓';
+    setTimeout(() => btn.textContent = 'Copy', 1800);
+  });
+}
+</script>
+{{end}}

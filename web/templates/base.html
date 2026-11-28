@@ -37,6 +37,15 @@
       <a href="/ui/guide" class="nav-link {{if eq .ActivePage "guide"}}active{{end}}">
         <span class="icon">📖</span> راهنما
       </a>
+      {{if .User}}{{if eq .User.Role "admin"}}
+      <div class="nav-section-label" style="margin-top:12px">Admin</div>
+      <a href="/ui/users" class="nav-link {{if eq .ActivePage "users"}}active{{end}}">
+        <span class="icon">👥</span> Users
+      </a>
+      <a href="/ui/activity" class="nav-link {{if eq .ActivePage "activity"}}active{{end}}">
+        <span class="icon">📋</span> Activity Log
+      </a>
+      {{end}}{{end}}
     </nav>
 
     <div class="sidebar-footer">

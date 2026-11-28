@@ -1,0 +1,116 @@
+{{template "base" .}}
+{{define "title"}}Activity Log — GoRepo{{end}}
+{{define "pagetitle"}}Activity Log{{end}}
+
+{{define "content"}}
+<div class="page-header">
+  <div>
+    <div class="page-title">📋 Activity Log</div>
+    <div class="page-subtitle">{{.Total}} رویداد ثبت شده</div>
+  </div>
+  <button class="btn btn-ghost btn-sm" onclick="location.reload()">🔄 بارگذاری مجدد</button>
+</div>
+
+<!-- filter bar -->
+<div class="card" style="margin-bottom:16px">
+  <div class="card-body" style="padding:10px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+    <div style="position:relative;flex:1;min-width:200px">
+      <span style="position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--text-muted)">🔍</span>
+      <input id="filter-input" type="text" class="form-input" placeholder="فیلتر: نام کاربر، action، module..."
+             style="padding-left:34px" oninput="filterRows()"/>
+    </div>
+    <select id="filter-action" class="form-input" style="width:auto" onchange="filterRows()">
+      <option value="">همه رویدادها</option>
+      <option value="login">login</option>
+      <option value="login_fail">login_fail</option>
+      <option value="prefetch">prefetch</option>
+      <option value="prefetch_gomod">prefetch_gomod</option>
+      <option value="module_delete">module_delete</option>
+      <option value="user_create">user_create</option>
+      <option value="user_toggle">user_toggle</option>
+      <option value="user_delete">user_delete</option>
+      <option value="cache_clear">cache_clear</option>
+      <option value="token_regen">token_regen</option>
+    </select>
+  </div>
+</div>
+
+<div class="card">
+  <div class="table-wrap">
+    <table id="activity-table">
+      <thead>
+        <tr>
+          <th>زمان</th>
+          <th>کاربر</th>
+          <th>Action</th>
+          <th>Target</th>
+          <th>جزئیات</th>
+          <th>IP</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Entries}}
+        <tr class="act-row" data-action="{{.Action}}" data-text="{{.Username}} {{.Action}} {{.Target}} {{.Detail}}">
+          <td class="text-secondary text-sm" style="white-space:nowrap">{{.CreatedAt.Format "01-02 15:04:05"}}</td>
+          <td style="font-weight:500">{{.Username}}</td>
+          <td><span class="act-badge act-{{.Action}}">{{.Action}}</span></td>
+          <td class="mono" style="font-size:12px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{.Target}}">{{.Target}}</td>
+          <td class="text-secondary text-sm">{{.Detail}}</td>
+          <td class="text-secondary text-sm mono" style="font-size:11px">{{.IP}}</td>
+        </tr>
+        {{else}}
+        <tr><td colspan="6" style="text-align:center;padding:32px;color:var(--text-muted)">📭 هیچ رویدادی ثبت نشده</td></tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+
+  {{if or .HasPrev .HasNext}}
+  <div style="padding:12px 16px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center">
+    <span class="text-secondary text-sm">صفحه {{.Page}}</span>
+    <div style="display:flex;gap:8px">
+      {{if .HasPrev}}<a href="/ui/activity?page={{add .Page -1}}" class="btn btn-ghost btn-sm">← قبلی</a>{{end}}
+      {{if .HasNext}}<a href="/ui/activity?page={{add .Page 1}}" class="btn btn-ghost btn-sm">بعدی →</a>{{end}}
+    </div>
+  </div>
+  {{end}}
+</div>
+
+<style>
+.act-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-family: monospace;
+  font-weight: 600;
+}
+.act-login         { background:#d1fae5; color:#065f46; }
+.act-login_fail    { background:#fee2e2; color:#991b1b; }
+.act-prefetch      { background:#ede9fe; color:#5b21b6; }
+.act-prefetch_gomod{ background:#ede9fe; color:#5b21b6; }
+.act-module_delete { background:#fef3c7; color:#92400e; }
+.act-module_delete_fail { background:#fee2e2; color:#991b1b; }
+.act-user_create   { background:#dbeafe; color:#1e40af; }
+.act-user_toggle   { background:#f1f5f9; color:#475569; }
+.act-user_delete   { background:#fef3c7; color:#92400e; }
+.act-user_update   { background:#dbeafe; color:#1e40af; }
+.act-cache_clear   { background:#fef3c7; color:#92400e; }
+.act-token_regen   { background:#f1f5f9; color:#475569; }
+</style>
+{{end}}
+
+{{define "scripts"}}
+<script>
+function filterRows() {
+  const q      = document.getElementById('filter-input').value.toLowerCase();
+  const action = document.getElementById('filter-action').value;
+  document.querySelectorAll('.act-row').forEach(row => {
+    const text   = (row.dataset.text || '').toLowerCase();
+    const rowAct = row.dataset.action || '';
+    const show   = (!q || text.includes(q)) && (!action || rowAct === action);
+    row.style.display = show ? '' : 'none';
+  });
+}
+</script>
+{{end}}
