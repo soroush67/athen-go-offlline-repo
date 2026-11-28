@@ -1,0 +1,691 @@
+{{template "base" .}}
+
+{{define "title"}}راهنمای استفاده — GoRepo{{end}}
+{{define "pagetitle"}}راهنمای استفاده{{end}}
+
+{{define "content"}}
+<div class="page-header">
+  <div>
+    <div class="page-title">📖 راهنمای استفاده از GoRepo</div>
+    <div class="page-subtitle">تنظیم Go client برای استفاده از این proxy در محیط‌های مختلف</div>
+  </div>
+</div>
+
+<!-- آدرس سرور -->
+<div class="card" style="margin-bottom:24px">
+  <div class="card-body" style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">
+    <span style="font-weight:600;white-space:nowrap">🌐 آدرس سرور:</span>
+    <div style="display:flex;gap:8px;flex:1;min-width:260px">
+      <input class="form-input mono" id="server-addr" type="text"
+             placeholder="192.168.1.100:3000  یا  repo.company.ir"
+             style="flex:1" oninput="updateAll()" />
+      <button class="btn btn-primary btn-sm" onclick="useCurrentHost()">از مرورگر</button>
+    </div>
+    <div id="proto-wrap" style="display:flex;gap:6px">
+      <button class="btn btn-ghost btn-sm proto-btn active-proto" data-p="http"  onclick="setProto('http')">HTTP</button>
+      <button class="btn btn-ghost btn-sm proto-btn"              data-p="https" onclick="setProto('https')">HTTPS</button>
+    </div>
+  </div>
+</div>
+
+<!-- TOC -->
+<div class="card" style="margin-bottom:24px">
+  <div class="card-body" style="padding:16px 20px">
+    <div style="display:flex;flex-wrap:wrap;gap:8px">
+      <a href="#sec-quick"     class="toc-link">⚡ شروع سریع</a>
+      <a href="#sec-goenv"    class="toc-link">⚙ go env</a>
+      <a href="#sec-gowork"   class="toc-link">🗂 go.work</a>
+      <a href="#sec-docker"   class="toc-link">🐳 Docker</a>
+      <a href="#sec-ci"       class="toc-link">🔄 CI/CD</a>
+      <a href="#sec-private"  class="toc-link">🔒 Private Modules</a>
+      <a href="#sec-airgap"   class="toc-link">✈ Air-gap</a>
+      <a href="#sec-verify"   class="toc-link">✅ تست اتصال</a>
+    </div>
+  </div>
+</div>
+
+<!-- ─── شروع سریع ─── -->
+<div class="guide-section" id="sec-quick">
+  <div class="guide-section-title">⚡ شروع سریع</div>
+
+  <div class="guide-step">
+    <div class="step-num">۱</div>
+    <div class="step-body">
+      <div class="step-title">تنظیم موقت در ترمینال (فقط برای session جاری)</div>
+      <div class="code-block">
+        <code id="c-quick-export">export GOPROXY=http://HOST:PORT</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+      <div class="step-hint">سپس می‌توانید مستقیم <code>go get</code> بزنید</div>
+    </div>
+  </div>
+
+  <div class="guide-step">
+    <div class="step-num">۲</div>
+    <div class="step-body">
+      <div class="step-title">تست فوری</div>
+      <div class="code-block">
+        <code id="c-quick-test">GOPROXY=http://HOST:PORT go get github.com/pkg/errors@v0.9.1</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ─── go env ─── -->
+<div class="guide-section" id="sec-goenv">
+  <div class="guide-section-title">⚙ تنظیم دائمی با go env</div>
+  <p class="guide-desc">این تنظیم در فایل <code>$GOENV</code> ذخیره شده و برای همه پروژه‌ها اعمال می‌شود.</p>
+
+  <div class="guide-step">
+    <div class="step-num">۱</div>
+    <div class="step-body">
+      <div class="step-title">تنظیم GOPROXY</div>
+      <div class="code-block">
+        <code id="c-goenv-proxy">go env -w GOPROXY="http://HOST:PORT,direct"</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="guide-step">
+    <div class="step-num">۲</div>
+    <div class="step-body">
+      <div class="step-title">غیرفعال کردن GONOSUMDB برای سرور داخلی (اختیاری)</div>
+      <div class="code-block">
+        <code id="c-goenv-sum">go env -w GONOSUMDB="HOST"</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+      <div class="step-hint">اگر checksum database عمومی در دسترس نیست یا module‌ها private هستند</div>
+    </div>
+  </div>
+
+  <div class="guide-step">
+    <div class="step-num">۳</div>
+    <div class="step-body">
+      <div class="step-title">تنظیم GOPRIVATE برای ماژول‌های خصوصی</div>
+      <div class="code-block">
+        <code id="c-goenv-private">go env -w GOPRIVATE="*.company.ir,gitlab.company.ir/*"</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="guide-step">
+    <div class="step-num">✓</div>
+    <div class="step-body">
+      <div class="step-title">بررسی تنظیمات</div>
+      <div class="code-block">
+        <code>go env GOPROXY GONOSUMDB GOPRIVATE</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ─── go.work ─── -->
+<div class="guide-section" id="sec-gowork">
+  <div class="guide-section-title">🗂 تنظیم در go.work (workspace)</div>
+  <p class="guide-desc">برای تنظیم GOPROXY فقط در یک workspace خاص، می‌توانید از <code>go.work</code> استفاده کنید.</p>
+
+  <div class="guide-step">
+    <div class="step-num">۱</div>
+    <div class="step-body">
+      <div class="step-title">ایجاد یا ویرایش go.work</div>
+      <div class="code-block">
+        <pre id="c-gowork"><code>go 1.24
+
+use (
+    .
+    ./mylib
+)
+
+// تنظیم proxy فقط برای این workspace:
+// GOPROXY=http://HOST:PORT go work sync</code></pre>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="guide-step">
+    <div class="step-num">۲</div>
+    <div class="step-body">
+      <div class="step-title">sync همه dependency های workspace</div>
+      <div class="code-block">
+        <code id="c-gowork-sync">GOPROXY=http://HOST:PORT go work sync</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ─── Docker ─── -->
+<div class="guide-section" id="sec-docker">
+  <div class="guide-section-title">🐳 Docker و Docker Compose</div>
+
+  <div class="guide-step">
+    <div class="step-num">▶</div>
+    <div class="step-body">
+      <div class="step-title">Dockerfile (multi-stage)</div>
+      <div class="code-block" style="padding:0">
+        <pre id="c-dockerfile" style="padding:14px 18px;margin:0;white-space:pre;overflow-x:auto;color:#e2e8f0;font-family:monospace;font-size:12.5px"><code></code></pre>
+        <div style="padding:8px 14px;border-top:1px solid rgba(255,255,255,.1);display:flex;justify-content:flex-end">
+          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="guide-step">
+    <div class="step-num">▶</div>
+    <div class="step-body">
+      <div class="step-title">Build با --build-arg</div>
+      <div class="code-block">
+        <code id="c-docker-build">docker build --build-arg GOPROXY=http://HOST:PORT -t myapp .</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="guide-step">
+    <div class="step-num">▶</div>
+    <div class="step-body">
+      <div class="step-title">docker-compose.yml</div>
+      <div class="code-block" style="padding:0">
+        <pre id="c-compose" style="padding:14px 18px;margin:0;white-space:pre;overflow-x:auto;color:#e2e8f0;font-family:monospace;font-size:12.5px"><code></code></pre>
+        <div style="padding:8px 14px;border-top:1px solid rgba(255,255,255,.1);display:flex;justify-content:flex-end">
+          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ─── CI/CD ─── -->
+<div class="guide-section" id="sec-ci">
+  <div class="guide-section-title">🔄 CI/CD</div>
+
+  <div style="display:flex;gap:8px;margin-bottom:16px">
+    <button class="btn btn-ghost btn-sm ci-tab active-tab" onclick="showCI('gitlab')">GitLab CI</button>
+    <button class="btn btn-ghost btn-sm ci-tab" onclick="showCI('github')">GitHub Actions</button>
+    <button class="btn btn-ghost btn-sm ci-tab" onclick="showCI('jenkins')">Jenkins</button>
+  </div>
+
+  <div id="ci-gitlab" class="ci-panel">
+    <div class="guide-step">
+      <div class="step-num">▶</div>
+      <div class="step-body">
+        <div class="step-title">.gitlab-ci.yml</div>
+        <div class="code-block" style="padding:0">
+          <pre id="c-gitlab" style="padding:14px 18px;margin:0;white-space:pre;overflow-x:auto;color:#e2e8f0;font-family:monospace;font-size:12.5px"><code></code></pre>
+          <div style="padding:8px 14px;border-top:1px solid rgba(255,255,255,.1);display:flex;justify-content:flex-end">
+            <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="ci-github" class="ci-panel" style="display:none">
+    <div class="guide-step">
+      <div class="step-num">▶</div>
+      <div class="step-body">
+        <div class="step-title">.github/workflows/build.yml</div>
+        <div class="code-block" style="padding:0">
+          <pre id="c-github" style="padding:14px 18px;margin:0;white-space:pre;overflow-x:auto;color:#e2e8f0;font-family:monospace;font-size:12.5px"><code></code></pre>
+          <div style="padding:8px 14px;border-top:1px solid rgba(255,255,255,.1);display:flex;justify-content:flex-end">
+            <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="ci-jenkins" class="ci-panel" style="display:none">
+    <div class="guide-step">
+      <div class="step-num">▶</div>
+      <div class="step-body">
+        <div class="step-title">Jenkinsfile</div>
+        <div class="code-block" style="padding:0">
+          <pre id="c-jenkins" style="padding:14px 18px;margin:0;white-space:pre;overflow-x:auto;color:#e2e8f0;font-family:monospace;font-size:12.5px"><code></code></pre>
+          <div style="padding:8px 14px;border-top:1px solid rgba(255,255,255,.1);display:flex;justify-content:flex-end">
+            <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ─── Private modules ─── -->
+<div class="guide-section" id="sec-private">
+  <div class="guide-section-title">🔒 ماژول‌های خصوصی (Private Modules)</div>
+  <p class="guide-desc">برای ماژول‌هایی که در GitLab یا GitHub خصوصی دارید.</p>
+
+  <div class="guide-step">
+    <div class="step-num">۱</div>
+    <div class="step-body">
+      <div class="step-title">تنظیم GOPRIVATE</div>
+      <div class="code-block">
+        <code id="c-priv-env">go env -w GOPRIVATE="gitlab.company.ir,github.com/myorg"</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+      <div class="step-hint">ماژول‌های private از proxy رد نمی‌شوند و مستقیم clone می‌شوند</div>
+    </div>
+  </div>
+
+  <div class="guide-step">
+    <div class="step-num">۲</div>
+    <div class="step-body">
+      <div class="step-title">احراز هویت Git با .netrc</div>
+      <div class="code-block" style="padding:0">
+        <pre style="padding:14px 18px;margin:0;white-space:pre;color:#e2e8f0;font-family:monospace;font-size:12.5px">machine gitlab.company.ir
+  login oauth2
+  password &lt;YOUR_TOKEN&gt;</pre>
+        <div style="padding:8px 14px;border-top:1px solid rgba(255,255,255,.1);display:flex;justify-content:flex-end">
+          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        </div>
+      </div>
+      <div class="step-hint">فایل را در <code>~/.netrc</code> ذخیره کنید (chmod 600)</div>
+    </div>
+  </div>
+
+  <div class="guide-step">
+    <div class="step-num">۳</div>
+    <div class="step-body">
+      <div class="step-title">استفاده همزمان از proxy داخلی و private modules</div>
+      <div class="code-block">
+        <code id="c-priv-mixed">go env -w GOPROXY="http://HOST:PORT,direct" GOPRIVATE="gitlab.company.ir"</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+      <div class="step-hint">ماژول‌های عمومی از proxy می‌آیند، private ها مستقیم clone می‌شوند</div>
+    </div>
+  </div>
+</div>
+
+<!-- ─── Air-gap ─── -->
+<div class="guide-section" id="sec-airgap">
+  <div class="guide-section-title">✈ محیط Air-gap (بدون اینترنت)</div>
+  <p class="guide-desc">وقتی سرورهای build به اینترنت دسترسی ندارند.</p>
+
+  <div class="guide-step">
+    <div class="step-num">۱</div>
+    <div class="step-body">
+      <div class="step-title">ابتدا ماژول‌ها را warm کنید (از صفحه Prefetch)</div>
+      <div class="code-block">
+        <code id="c-airgap-prefetch">curl -b "gorep_session=TOKEN" -X POST http://HOST:PORT/api/prefetch/gomod -F "gomod=@go.mod"</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="guide-step">
+    <div class="step-num">۲</div>
+    <div class="step-body">
+      <div class="step-title">تنظیم سرورهای build برای استفاده فقط از proxy داخلی</div>
+      <div class="code-block">
+        <code id="c-airgap-proxy">go env -w GOPROXY="http://HOST:PORT" GONOSUMDB="*" GOFLAGS="-mod=mod"</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+      <div class="step-hint"><code>GONOSUMDB=*</code> برای جلوگیری از تماس با sum.golang.org</div>
+    </div>
+  </div>
+
+  <div class="guide-step">
+    <div class="step-num">۳</div>
+    <div class="step-body">
+      <div class="step-title">تست محیط air-gap (بدون دسترسی به اینترنت)</div>
+      <div class="code-block">
+        <code id="c-airgap-test">GOPROXY=http://HOST:PORT GONOSUMDB=* go mod download -x 2>&1 | grep -v "^#"</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ─── تست اتصال ─── -->
+<div class="guide-section" id="sec-verify">
+  <div class="guide-section-title">✅ تست اتصال به GoRepo</div>
+
+  <div class="guide-step">
+    <div class="step-num">۱</div>
+    <div class="step-body">
+      <div class="step-title">Health check</div>
+      <div class="code-block">
+        <code id="c-verify-health">curl http://HOST:PORT/api/health</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+      <div class="step-hint">باید <code>{"status":"ok","athens":"ok","db":"ok"}</code> برگردد</div>
+    </div>
+  </div>
+
+  <div class="guide-step">
+    <div class="step-num">۲</div>
+    <div class="step-body">
+      <div class="step-title">تست Go proxy protocol</div>
+      <div class="code-block">
+        <code id="c-verify-proto">curl http://HOST:PORT/github.com/pkg/errors/@v/list</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+      <div class="step-hint">لیست نسخه‌های cache شده را برمی‌گرداند</div>
+    </div>
+  </div>
+
+  <div class="guide-step">
+    <div class="step-num">۳</div>
+    <div class="step-body">
+      <div class="step-title">تست از Go client</div>
+      <div class="code-block">
+        <code id="c-verify-goget">GOPROXY=http://HOST:PORT go get github.com/pkg/errors@v0.9.1</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="guide-step">
+    <div class="step-num">۴</div>
+    <div class="step-body">
+      <div class="step-title">بررسی X-Cache-Status (HIT/MISS)</div>
+      <div class="code-block">
+        <code id="c-verify-cache">curl -sI http://HOST:PORT/github.com/pkg/errors/@v/v0.9.1.info | grep X-Cache</code>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <div style="margin-top:20px">
+    <button class="btn btn-primary" onclick="testLive()">🔗 تست live از مرورگر</button>
+    <span id="live-result" style="margin-right:12px;font-size:13px"></span>
+  </div>
+</div>
+
+<style>
+.guide-section {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 24px;
+  margin-bottom: 20px;
+  box-shadow: var(--shadow-sm);
+}
+
+.guide-section-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 2px solid var(--border);
+}
+
+.guide-desc {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin-bottom: 16px;
+  line-height: 1.6;
+}
+
+.guide-step {
+  display: flex;
+  gap: 14px;
+  margin-bottom: 20px;
+}
+
+.guide-step:last-child { margin-bottom: 0; }
+
+.step-num {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--accent-light);
+  color: var(--accent-dark);
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.step-body { flex: 1; min-width: 0; }
+
+.step-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 8px;
+}
+
+.step-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 6px;
+  line-height: 1.5;
+}
+
+.step-hint code {
+  background: #f1f5f9;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-family: monospace;
+  font-size: 11.5px;
+}
+
+.toc-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  background: var(--accent-light);
+  color: var(--accent-dark);
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background var(--transition);
+}
+
+.toc-link:hover { background: #c7d2fe; }
+
+.active-proto {
+  background: var(--accent) !important;
+  color: #fff !important;
+  border-color: var(--accent) !important;
+}
+
+.active-tab {
+  background: var(--accent) !important;
+  color: #fff !important;
+  border-color: var(--accent) !important;
+}
+</style>
+{{end}}
+
+{{define "scripts"}}
+<script>
+let proto = 'http';
+let host  = 'HOST:PORT';
+
+function url() { return proto + '://' + host; }
+
+function useCurrentHost() {
+  document.getElementById('server-addr').value = location.host;
+  updateAll();
+}
+
+function setProto(p) {
+  proto = p;
+  document.querySelectorAll('.proto-btn').forEach(b => {
+    b.classList.toggle('active-proto', b.dataset.p === p);
+  });
+  updateAll();
+}
+
+function updateAll() {
+  host = document.getElementById('server-addr').value.trim() || 'HOST:PORT';
+  const U = url();
+  const H = host;
+
+  set('c-quick-export',   `export GOPROXY=${U}`);
+  set('c-quick-test',     `GOPROXY=${U} go get github.com/pkg/errors@v0.9.1`);
+
+  set('c-goenv-proxy',    `go env -w GOPROXY="${U},direct"`);
+  set('c-goenv-sum',      `go env -w GONOSUMDB="${H}"`);
+  set('c-goenv-private',  `go env -w GOPRIVATE="*.company.ir,gitlab.company.ir/*"`);
+
+  set('c-gowork-sync',    `GOPROXY=${U} go work sync`);
+
+  set('c-docker-build',   `docker build --build-arg GOPROXY=${U} -t myapp .`);
+
+  setMulti('c-dockerfile', `# syntax=docker/dockerfile:1
+FROM golang:1.26-alpine AS builder
+
+ARG GOPROXY=${U}
+ENV GOPROXY=\${GOPROXY}
+
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -o /app/server ./cmd/server/
+
+FROM alpine:latest
+COPY --from=builder /app/server /server
+CMD ["/server"]`);
+
+  setMulti('c-compose', `services:
+  myapp:
+    build:
+      context: .
+      args:
+        GOPROXY: ${U}
+    environment:
+      GOPROXY: "${U},direct"
+      GONOSUMDB: "${H}"`);
+
+  setMulti('c-gitlab', `variables:
+  GOPROXY: "${U},direct"
+  GONOSUMDB: "${H}"
+  GOFLAGS: "-mod=mod"
+
+build:
+  image: golang:1.26-alpine
+  script:
+    - go mod download
+    - go build ./...
+    - go test ./...`);
+
+  setMulti('c-github', `name: Build
+
+on: [push, pull_request]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GOPROXY: "${U},direct"
+      GONOSUMDB: "${H}"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - run: go mod download
+      - run: go build ./...
+      - run: go test ./...`);
+
+  setMulti('c-jenkins', `pipeline {
+  agent any
+  environment {
+    GOPROXY  = "${U},direct"
+    GONOSUMDB = "${H}"
+  }
+  stages {
+    stage('Dependencies') {
+      steps { sh 'go mod download' }
+    }
+    stage('Build') {
+      steps { sh 'go build ./...' }
+    }
+    stage('Test') {
+      steps { sh 'go test ./...' }
+    }
+  }
+}`);
+
+  set('c-airgap-prefetch', `curl -b "gorep_session=TOKEN" -X POST \\
+  ${U}/api/prefetch/gomod \\
+  -F "gomod=@go.mod"`);
+  set('c-airgap-proxy', `go env -w GOPROXY="${U}" GONOSUMDB="*" GOFLAGS="-mod=mod"`);
+  set('c-airgap-test',  `GOPROXY=${U} GONOSUMDB=* go mod download -x`);
+
+  set('c-verify-health', `curl ${U}/api/health`);
+  set('c-verify-proto',  `curl ${U}/github.com/pkg/errors/@v/list`);
+  set('c-verify-goget',  `GOPROXY=${U} go get github.com/pkg/errors@v0.9.1`);
+  set('c-verify-cache',  `curl -sI ${U}/github.com/pkg/errors/@v/v0.9.1.info | grep X-Cache`);
+
+  set('c-priv-env',      `go env -w GOPRIVATE="gitlab.company.ir,github.com/myorg"`);
+  set('c-priv-mixed',    `go env -w GOPROXY="${U},direct" GOPRIVATE="gitlab.company.ir"`);
+}
+
+function set(id, text) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (el.tagName === 'PRE') {
+    el.querySelector('code').textContent = text;
+  } else {
+    el.textContent = text;
+  }
+}
+
+function setMulti(id, text) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (el.tagName === 'PRE') {
+    el.querySelector('code').textContent = text;
+  } else {
+    el.textContent = text;
+  }
+}
+
+function copyCode(btn) {
+  const block = btn.closest('.code-block');
+  const pre = block.querySelector('pre');
+  const code = block.querySelector('code');
+  const text = (pre ? pre.querySelector('code').textContent : code.textContent).trim();
+  navigator.clipboard.writeText(text).then(() => {
+    const orig = btn.textContent;
+    btn.textContent = '✓ Copied';
+    btn.style.color = '#6ee7b7';
+    setTimeout(() => { btn.textContent = orig; btn.style.color = ''; }, 2000);
+  });
+}
+
+function showCI(tab) {
+  document.querySelectorAll('.ci-panel').forEach(p => p.style.display = 'none');
+  document.getElementById('ci-' + tab).style.display = 'block';
+  document.querySelectorAll('.ci-tab').forEach(b => {
+    b.classList.toggle('active-tab', b.textContent.toLowerCase().includes(tab) ||
+      (tab==='gitlab'&&b.textContent.includes('GitLab')) ||
+      (tab==='github'&&b.textContent.includes('GitHub')) ||
+      (tab==='jenkins'&&b.textContent.includes('Jenkins')));
+  });
+}
+
+async function testLive() {
+  const result = document.getElementById('live-result');
+  result.textContent = '...در حال تست';
+  try {
+    const r = await fetch('/api/health');
+    const d = await r.json();
+    result.innerHTML = `<span style="color:var(--success)">✓ اتصال برقرار — athens: ${d.athens}, db: ${d.db}</span>`;
+  } catch(e) {
+    result.innerHTML = `<span style="color:var(--danger)">✗ خطا: ${e.message}</span>`;
+  }
+}
+
+// init
+useCurrentHost();
+updateAll();
+</script>
+{{end}}

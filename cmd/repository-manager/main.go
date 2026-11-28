@@ -235,6 +235,8 @@ func uiRouter(w http.ResponseWriter, r *http.Request) {
 		modulesPage(w, r)
 	case r.URL.Path == "/ui/prefetch":
 		prefetchPage(w, r)
+	case r.URL.Path == "/ui/guide":
+		renderTemplate(w, "guide.html", baseData{ActivePage: "guide"})
 	default:
 		http.NotFound(w, r)
 	}
